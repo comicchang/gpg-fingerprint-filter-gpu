@@ -2,6 +2,7 @@
 #define _FAST_25519_HPP_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace fast25519 {

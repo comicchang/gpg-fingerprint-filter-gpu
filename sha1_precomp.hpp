@@ -2,6 +2,7 @@
 #define _SHA1_PRECOMP_HPP_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 

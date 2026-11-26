@@ -2,8 +2,10 @@
 #define _PATTERN_COMPILER_HPP_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct PatternCompileOptions {
