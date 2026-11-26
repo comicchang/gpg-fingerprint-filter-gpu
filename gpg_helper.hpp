@@ -1,20 +1,28 @@
 #ifndef _GPG_HELPER_HPP_
 #define _GPG_HELPER_HPP_
 
-#include <vector>
-#include <thread>
-
+#include <array>
+#include <atomic>
 #include <cstdint>
+#include <deque>
+#include <exception>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include <gcrypt.h>
 
-#include "safe_stack.hpp"
 #include "error_check.hpp"
-#define GCRY_CALL(func, args...) error_wrapper<gcry_error_t>(#func, (func)(args), GPG_ERR_NO_ERROR, gcry_strerror)
+#include "safe_stack.hpp"
+
+#define GCRY_CALL(func, ...) \
+    error_wrapper<gcry_error_t>(#func, (func)(__VA_ARGS__), GPG_ERR_NO_ERROR, gcry_strerror)
 
 class GPGKey {
 private:
-    enum openpgp_pk_algos {
+    enum openpgp_pk_algos : uint8_t {
         PK_RSA = 1,
         PK_ECDH = 18,
         PK_ECDSA = 19,
@@ -22,41 +30,56 @@ private:
     };
 
     openpgp_pk_algos pk_algo;
-    uint32_t creation_time;
+    uint32_t creation_time = 0;
     std::vector<std::vector<uint8_t>> private_params;
     std::vector<std::vector<uint8_t>> public_params;
+
 public:
     explicit GPGKey(const std::string &algorithm);
 
-    GPGKey(const GPGKey&) = delete;
-    GPGKey& operator=(const GPGKey&) = delete;
-    GPGKey(GPGKey&&) = default;
-    GPGKey& operator=(GPGKey&&) = default;
+    GPGKey(const GPGKey &) = delete;
+    GPGKey &operator=(const GPGKey &) = delete;
+    GPGKey(GPGKey &&) = default;
+    GPGKey &operator=(GPGKey &&) = default;
 
     std::vector<uint8_t> load_fpr_hash_packet() const;
     std::vector<uint8_t> load_seckey_packet() const;
     void set_creation_time(uint32_t timestamp);
+    uint32_t get_creation_time() const { return creation_time; }
+
+    // Computes the exact 40-character uppercase hex OpenPGP v4 SHA-1 fingerprint.
+    std::string fingerprint_hex() const;
+    std::array<uint8_t, 20> fingerprint_bytes() const;
+
+    // Validates that an algorithm string is supported before starting workers.
+    static bool is_supported_algorithm(const std::string &algorithm);
+    static const char *supported_algorithms_help();
 };
 
 class GPGWorker {
 private:
-    bool shutdown_flag = false;
-    std::string algorithm;
-    std::deque<std::thread> threads;
-    SafeStack<GPGKey> key_stack;
+    std::atomic<bool> shutdown_flag_{false};
+    std::string algorithm_;
+    SafeStack<GPGKey> key_stack_;
+    std::mutex err_mutex_;
+    std::exception_ptr worker_error_ = nullptr;
+    std::mutex shutdown_mutex_;
+    // Declared LAST so threads_ is always destroyed before key_stack_ and synchronization primitives.
+    std::deque<std::thread> threads_;
 
     void worker();
 
 public:
     explicit GPGWorker(size_t n_thread, const std::string &algo);
 
-    GPGWorker(const GPGWorker&) = delete;
-    GPGWorker& operator= (const GPGWorker&) = delete;
+    GPGWorker(const GPGWorker &) = delete;
+    GPGWorker &operator=(const GPGWorker &) = delete;
 
-    ~GPGWorker();
+    ~GPGWorker() noexcept;
 
-    GPGKey recv_key();
-    void shutdown();
+    // Returns std::nullopt if shutdown() was called; rethrows any captured worker exception.
+    std::optional<GPGKey> recv_key();
+    void shutdown() noexcept;
 };
 
 #endif

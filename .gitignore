@@ -1,5 +1,7 @@
 gpg-fingerprint-filter-gpu
+tests/test_all
 *.o
+*.d
 *.out
 *.gpg
 *.pgp

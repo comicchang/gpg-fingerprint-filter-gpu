@@ -1,34 +1,38 @@
 #!/usr/bin/env bash
 
-set -e
+set -euo pipefail
 
-GPU_INDEX=$1
-KEY_COUNT=$2
-ALGO=$3
-OUTPUT_FOLDER=$4
-if [ -z $OUTPUT_FOLDER ]; then
-    OUTPUT_FOLDER=./"$ALGO"
-fi
-
-if [ -z "$ALGO" ]; then
-    echo "Usage: $0 GPU_INDEX KEY_COUNT ALGO OUTPUT_FOLDER"
+if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+    echo "Usage: $0 <GPU_SPEC> <KEY_COUNT> <ALGO> [OUTPUT_FOLDER]"
     echo
-    echo "e.g. $0 0 100  ed25519          (use GPU0 to generate 100 ed25519 keys, save into ./ed25519)"
-    echo "     $0 1 1000 cv25519 ~/output (use GPU1 to generate 1000 cv25519 keys, save into ~/output)"
+    echo "Examples:"
+    echo "  $0 0   100  ed25519           (GPU 0, 100 ed25519 keys -> ./ed25519)"
+    echo "  $0 0,1 1000 cv25519 ~/output  (GPUs 0+1, 1000 cv25519 keys -> ~/output)"
+    echo "  $0 all 0    ed25519 ./out     (All GPUs, unlimited keys -> ./out)"
     exit 1
 fi
 
-export CUDA_DEVICE_ORDER="PCI_BUS_ID" CUDA_VISIBLE_DEVICES="$GPU_INDEX"
+GPU_SPEC="$1"
+KEY_COUNT="$2"
+ALGO="$3"
+OUTPUT_FOLDER="${4:-./$ALGO}"
 
-mkdir -p $OUTPUT_FOLDER > /dev/null 2>&1
+if [ -z "$GPU_SPEC" ] || [ -z "$KEY_COUNT" ] || [ -z "$ALGO" ]; then
+    echo "Error: GPU_SPEC, KEY_COUNT, and ALGO must be non-empty" >&2
+    exit 1
+fi
 
-for i in `seq 1 $KEY_COUNT`; do
-    ./gpg-fingerprint-filter-gpu \
-        -a $ALGO \
-        -t 63115200 \
-        "x{12}|xxxxxxxxy{8}|yyyyxxxxxxxxy{4}|yyyyyyyyxxxxy{4}|yyyyxxxxy{8}|wwwwxxxxy{8}|xxxxxxxxxxxxy{4}|xxxxyyyyxxxxyyyy|wwwwxxxxyyyyzzzz|(wxyz){4}|1145141919810|23{11}" \
-        $OUTPUT_FOLDER/
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export CUDA_DEVICE_ORDER="${CUDA_DEVICE_ORDER:-PCI_BUS_ID}"
 
-    # in case of ctrl+c
-    sleep 0.5
-done
+mkdir -m 0700 -p -- "$OUTPUT_FOLDER"
+
+# Single persistent process using native -n <count> and -d <gpu> (no per-key CUDA/NVRTC restart!)
+exec "$SCRIPT_DIR/gpg-fingerprint-filter-gpu" \
+    -d "$GPU_SPEC" \
+    -n "$KEY_COUNT" \
+    -a "$ALGO" \
+    -t 2y \
+    -- \
+    "x{12}|xxxxxxxxy{8}|yyyyxxxxxxxxy{4}|yyyyyyyyxxxxy{4}|yyyyxxxxy{8}|wwwwxxxxy{8}|xxxxxxxxxxxxy{4}|xxxxyyyyxxxxyyyy|wwwwxxxxyyyyzzzz|(wxyz){4}|1145141919810|23{11}" \
+    "$OUTPUT_FOLDER"
