@@ -28,11 +28,41 @@ Generate OpenPGP v4 vanity keys whose 40-hex-digit fingerprint matches custom pa
   - macOS (for `make test`): `brew install libgcrypt pkg-config`
 - NVIDIA CUDA Toolkit (Driver API `libcuda` + `libnvrtc`, CUDA 11.1+ recommended; CUDA 12.8+ for native Blackwell `sm_120`, with automatic PTX fallback on older toolkits)
 
-### Compile
+### Compile from Source
 
 ```bash
 make                    # builds ./gpg-fingerprint-filter-gpu (override CUDA_PATH=/path/to/cuda if needed)
 make test               # runs full CPU verification suite (works on Linux & macOS without a GPU)
+```
+
+### Run with Docker (NVIDIA Container Toolkit)
+
+Pre-built images are published automatically to GitHub Container Registry (built on CUDA 12.8, supporting Ampere RTX 3080, Ada RTX 4090, and Blackwell RTX 5090):
+
+```bash
+# Pull pre-built image
+docker pull ghcr.io/comicchang/gpg-fingerprint-filter-gpu:latest
+
+# Generate 1 Ed25519 vanity key into ./out (keeps your host UID/GID and 0600 permissions)
+mkdir -m 0700 -p out
+docker run --rm --gpus all --user "$(id -u):$(id -g)" \
+  -v "$PWD/out:/out" \
+  ghcr.io/comicchang/gpg-fingerprint-filter-gpu:latest \
+  -a ed25519 -t 2y "x{8}|(xy){4}" /out
+
+# Use all GPUs in batch mode (-d all -n 10)
+docker run --rm --gpus all --user "$(id -u):$(id -g)" \
+  -v "$PWD/out:/out" \
+  ghcr.io/comicchang/gpg-fingerprint-filter-gpu:latest \
+  -d all -n 10 -a cv25519 -t 2y "deadbeef|x{10}" /out
+```
+
+To build the Docker image locally (or pin an older CUDA version for older host drivers):
+
+```bash
+docker build -t gpg-fingerprint-filter-gpu .
+# Optional: older host driver example
+docker build --build-arg CUDA_VERSION=12.4.1 --build-arg CUDA_PKG_VER=12-4 -t gpg-fingerprint-filter-gpu .
 ```
 
 ---

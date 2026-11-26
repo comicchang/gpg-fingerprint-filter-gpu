@@ -1,0 +1,14 @@
+.git
+.github
+*.o
+*.d
+*.out
+*.gpg
+*.pgp
+*.asc
+*.ptx
+gpg-fingerprint-filter-gpu
+tests/test_all
+README.md
+batch_generate_keys.sh
+rename_keys.sh
