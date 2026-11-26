@@ -83,6 +83,7 @@ Options:
                                   NIST ECC:  nistp256, nistp384, nistp521 (+ *ecdh subkeys)
                                   Brainpool: brainpool256 (brainpoolp256r1), brainpool384 (brainpoolp384r1),
                                              brainpool512 (brainpoolp512r1, p512) (+ *ecdh subkeys)
+                                  Other ECC: SECP-256K1 (ECDSA signing key)
   -b, --base-time <TIME>        Base timestamp: 0/now, UNIX epoch, or YYYY-MM-DD [default: now]
   -t, --time-offset <DUR>       Max lookback window (seconds or suffix s/m/h/d/y) [default: 15552000 (180d)]
   -n, --count <N>               Number of keys to generate (0 = unlimited) [default: 1]
@@ -96,6 +97,8 @@ Options:
       --dump-kernel             Print generated fused CUDA kernel source and exit
   -h, --help                    Show this help message
 ```
+
+GnuPG 2.5.24 with libgcrypt 1.12.4 can sign with secp256k1 keys. Its ECDH encryption path returns `Unknown algorithm` for this curve, so use a supported ECDH curve for encryption subkeys.
 
 ### Examples
 
@@ -162,7 +165,7 @@ gpg> save
 
 ### 2. Merge Encryption Subkeys (Cv25519 / NIST ECDH / Brainpool ECDH)
 
-Because ECDH encryption algorithms (`cv25519`/`x25519`, `nistp*ecdh`, `brainpool*ecdh`/`p512ecdh`, algo 18) cannot sign their own User ID, import and attach them as encryption subkeys under an existing primary key:
+Cv25519 (`cv25519` / `x25519`) and the NIST and Brainpool `ecdh` variants cannot sign their own User ID. Import and attach them as encryption subkeys under an existing primary key:
 
 1. The primary key's creation timestamp **must be earlier than or equal to** the subkey's timestamp.
 2. To preserve the exact subkey fingerprint, you must preserve its **creation timestamp** (and keep GnuPG's default RFC 6637 KDF: `SHA-256 + AES-128` for 256-bit curves, `SHA-384 + AES-256` for 384-bit curves, `SHA-512 + AES-256` for 512/521-bit curves).

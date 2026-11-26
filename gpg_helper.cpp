@@ -54,6 +54,7 @@ static const AlgoSpec *lookup_algo_spec(const std::string &algorithm) {
     static const std::vector<uint8_t> kOidBrainpoolP256 = {9, 0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x07};
     static const std::vector<uint8_t> kOidBrainpoolP384 = {9, 0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0B};
     static const std::vector<uint8_t> kOidBrainpoolP512 = {9, 0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0D};
+    static const std::vector<uint8_t> kOidSecp256k1     = {5, 0x2B, 0x81, 0x04, 0x00, 0x0A};
 
     static const AlgoSpec kRsa2048        = {"rsa2048",          1,  5, "(genkey(rsa(nbits 4:2048)))", {}, {}};
     static const AlgoSpec kRsa3072        = {"rsa3072",          1,  7, "(genkey(rsa(nbits 4:3072)))", {}, {}};
@@ -72,6 +73,7 @@ static const AlgoSpec *lookup_algo_spec(const std::string &algorithm) {
     static const AlgoSpec kBrainpool256Dh = {"brainpoolp256r1ecdh", 18, 2, "(genkey(ecc(curve brainpoolP256r1)(flags nocomp)))", kOidBrainpoolP256, kKdf256};
     static const AlgoSpec kBrainpool384Dh = {"brainpoolp384r1ecdh", 18, 3, "(genkey(ecc(curve brainpoolP384r1)(flags nocomp)))", kOidBrainpoolP384, kKdf384};
     static const AlgoSpec kBrainpool512Dh = {"brainpoolp512r1ecdh", 18, 3, "(genkey(ecc(curve brainpoolP512r1)(flags nocomp)))", kOidBrainpoolP512, kKdf512};
+    static const AlgoSpec kSecp256k1     = {"secp256k1",       19, 2, "(genkey(ecc(curve secp256k1)(flags nocomp)))", kOidSecp256k1, {}};
 
     std::string a = strip_and_lower(algorithm);
     if (a == "rsa" || a == "rsa2048") return &kRsa2048;
@@ -91,6 +93,7 @@ static const AlgoSpec *lookup_algo_spec(const std::string &algorithm) {
     if (a == "brainpool256ecdh" || a == "brainpoolp256ecdh" || a == "brainpoolp256r1ecdh") return &kBrainpool256Dh;
     if (a == "brainpool384ecdh" || a == "brainpoolp384ecdh" || a == "brainpoolp384r1ecdh") return &kBrainpool384Dh;
     if (a == "brainpool512ecdh" || a == "brainpoolp512ecdh" || a == "brainpoolp512r1ecdh" || a == "p512ecdh") return &kBrainpool512Dh;
+    if (a == "secp256k1") return &kSecp256k1;
     return nullptr;
 }
 
@@ -165,7 +168,7 @@ uint32_t GPGKey::expected_sha1_chunks(const std::string &algorithm) {
 
 const char *GPGKey::supported_algorithms_help() {
     return "rsa|rsa2048|rsa3072|rsa4096|ed25519|cv25519(x25519)|"
-           "nistp256|nistp384|nistp521|brainpool256|brainpool384|brainpool512(p512) "
+           "nistp256|nistp384|nistp521|brainpool256|brainpool384|brainpool512(p512)|secp256k1 "
            "(append 'ecdh' for NIST/Brainpool encryption subkeys)";
 }
 

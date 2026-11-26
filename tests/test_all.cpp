@@ -156,6 +156,7 @@ void test_gpg_packets() {
              "nistp256ecdh", "nistp384ecdh", "nistp521ecdh",
              "brainpool256", "brainpool384", "brainpool512", "p512",
              "brainpool256ecdh", "brainpool384ecdh", "brainpool512ecdh", "p512ecdh",
+             "SECP-256K1",
              "rsa2048"}) {
         std::string algo(algo_c);
         GPGKey k(algo);
@@ -179,6 +180,12 @@ void test_gpg_packets() {
             // 122 bytes crosses the 120-byte SHA-1 padding boundary into 3 chunks!
             check(fpr_pkt.size() == 122, "brainpool384ecdh fpr packet is 122 bytes");
             check(sha1_padded_chunk_count(fpr_pkt.size()) == 3, "brainpool384ecdh chunk count == 3");
+        }
+        if (algo == "SECP-256K1") {
+            check(fpr_pkt.size() == 82, algo + " 82-byte v4 fingerprint input");
+            check(fpr_pkt[8] == 19, algo + " ECDSA packet algorithm");
+            const auto oid = from_hex("052B8104000A");
+            check(std::equal(oid.begin(), oid.end(), fpr_pkt.begin() + 9), algo + " curve OID");
         }
     }
 }
