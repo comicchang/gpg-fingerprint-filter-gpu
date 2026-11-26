@@ -237,16 +237,6 @@ static std::string format_fpr_spaced(const std::string &fpr) {
     return out;
 }
 
-static uint32_t expected_chunks_for_algo(const std::string &algo) {
-    if (algo == "ed25519") return 1;
-    if (algo == "cv25519" || algo == "nistp256" || algo == "nistp384") return 2;
-    if (algo == "nistp521") return 3;
-    if (algo == "rsa" || algo == "rsa2048") return 5;
-    if (algo == "rsa3072") return 7;
-    if (algo == "rsa4096") return 9;
-    return 1;
-}
-
 static void write_all_fd(int fd, const void *data, size_t len, const std::string &path) {
     const uint8_t *p = static_cast<const uint8_t *>(data);
     while (len > 0) {
@@ -384,14 +374,15 @@ static int run_search(const Config &conf) {
     popts.distinct_vars = conf.distinct_vars;
     CompiledPattern compiled = compile_pattern_spec(pattern_str, popts);
 
-    uint32_t est_chunks = expected_chunks_for_algo(conf.algorithm);
+    uint32_t est_chunks = GPGKey::expected_sha1_chunks(conf.algorithm);
+    std::string canonical_algo = GPGKey::normalize_algorithm(conf.algorithm);
     if (conf.dump_kernel) {
         std::cout << generate_fused_cuda_kernel(est_chunks, compiled);
         return 0;
     }
 
     printf("Algorithm : %s (%u SHA-1 chunk%s)\n",
-           conf.algorithm.c_str(), est_chunks, est_chunks > 1 ? "s" : "");
+           canonical_algo.c_str(), est_chunks, est_chunks > 1 ? "s" : "");
     printf("Pattern   : %zu clause%s | Round-75 Early-Exit: %s | Distinct vars: %s\n",
            compiled.clauses.size(),
            compiled.clauses.size() > 1 ? "s" : "",

@@ -52,8 +52,10 @@ public:
     std::string fingerprint_hex() const;
     std::array<uint8_t, 20> fingerprint_bytes() const;
 
-    // Validates that an algorithm string is supported before starting workers.
+    // Algorithm metadata helpers (case-insensitive, ignores '-' and '_').
+    static std::string normalize_algorithm(const std::string &algorithm);
     static bool is_supported_algorithm(const std::string &algorithm);
+    static uint32_t expected_sha1_chunks(const std::string &algorithm);
     static const char *supported_algorithms_help();
 };
 

@@ -1,6 +1,7 @@
 #include "gpg_helper.hpp"
 #include "fast_25519.hpp"
 
+#include <cctype>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -17,12 +18,81 @@ using gcry_buf_ptr = std::unique_ptr<uint8_t, decltype(&gcry_free)>;
 
 namespace {
 
-// RFC 6637 §8 ECDH KDF parameters for Curve25519 (matches GnuPG default):
-//   0x03 = length of following KDF fields (3 bytes)
-//   0x01 = reserved version byte
-//   0x08 = KDF hash algorithm: SHA-256
-//   0x07 = KDF symmetric key-wrap algorithm: AES-128
-static const std::vector<uint8_t> kCv25519KdfParams = {0x03, 0x01, 0x08, 0x07};
+// RFC 6637 §8 / GnuPG default ECDH KDF parameters: {0x03 (len), 0x01 (ver), hash_id, kek_cipher_id}
+//   256-bit curves (cv25519, nistp256, brainpoolP256r1): SHA-256 (0x08) + AES-128 (0x07)
+//   384-bit curves (nistp384, brainpoolP384r1):          SHA-384 (0x09) + AES-256 (0x09)
+//   512/521-bit curves (nistp521, brainpoolP512r1):      SHA-512 (0x0A) + AES-256 (0x09)
+static const std::vector<uint8_t> kKdf256 = {0x03, 0x01, 0x08, 0x07};
+static const std::vector<uint8_t> kKdf384 = {0x03, 0x01, 0x09, 0x09};
+static const std::vector<uint8_t> kKdf512 = {0x03, 0x01, 0x0A, 0x09};
+
+struct AlgoSpec {
+    const char *canonical;
+    uint8_t pk_algo;       // 1=RSA, 18=ECDH, 19=ECDSA, 22=EDDSA
+    uint32_t est_chunks;   // Expected SHA-1 64-byte chunk count
+    const char *s_expr;    // libgcrypt genkey s-expr (nullptr for fast25519)
+    std::vector<uint8_t> curve_oid;
+    std::vector<uint8_t> kdf_params;
+};
+
+static std::string strip_and_lower(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c != '-' && c != '_')
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+static const AlgoSpec *lookup_algo_spec(const std::string &algorithm) {
+    static const std::vector<uint8_t> kOidNistP256      = {8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07};
+    static const std::vector<uint8_t> kOidNistP384      = {5, 0x2B, 0x81, 0x04, 0x00, 0x22};
+    static const std::vector<uint8_t> kOidNistP521      = {5, 0x2B, 0x81, 0x04, 0x00, 0x23};
+    static const std::vector<uint8_t> kOidEd25519       = {9, 0x2B, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01};
+    static const std::vector<uint8_t> kOidCv25519       = {0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x97, 0x55, 0x01, 0x05, 0x01};
+    static const std::vector<uint8_t> kOidBrainpoolP256 = {9, 0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x07};
+    static const std::vector<uint8_t> kOidBrainpoolP384 = {9, 0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0B};
+    static const std::vector<uint8_t> kOidBrainpoolP512 = {9, 0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0D};
+
+    static const AlgoSpec kRsa2048        = {"rsa2048",          1,  5, "(genkey(rsa(nbits 4:2048)))", {}, {}};
+    static const AlgoSpec kRsa3072        = {"rsa3072",          1,  7, "(genkey(rsa(nbits 4:3072)))", {}, {}};
+    static const AlgoSpec kRsa4096        = {"rsa4096",          1,  9, "(genkey(rsa(nbits 4:4096)))", {}, {}};
+    static const AlgoSpec kNistP256       = {"nistp256",         19, 2, "(genkey(ecc(curve nistp256)(flags nocomp)))", kOidNistP256, {}};
+    static const AlgoSpec kNistP384       = {"nistp384",         19, 2, "(genkey(ecc(curve nistp384)(flags nocomp)))", kOidNistP384, {}};
+    static const AlgoSpec kNistP521       = {"nistp521",         19, 3, "(genkey(ecc(curve nistp521)(flags nocomp)))", kOidNistP521, {}};
+    static const AlgoSpec kNistP256Ecdh   = {"nistp256ecdh",     18, 2, "(genkey(ecc(curve nistp256)(flags nocomp)))", kOidNistP256, kKdf256};
+    static const AlgoSpec kNistP384Ecdh   = {"nistp384ecdh",     18, 2, "(genkey(ecc(curve nistp384)(flags nocomp)))", kOidNistP384, kKdf384};
+    static const AlgoSpec kNistP521Ecdh   = {"nistp521ecdh",     18, 3, "(genkey(ecc(curve nistp521)(flags nocomp)))", kOidNistP521, kKdf512};
+    static const AlgoSpec kEd25519        = {"ed25519",          22, 1, nullptr, kOidEd25519, {}};
+    static const AlgoSpec kCv25519        = {"cv25519",          18, 2, nullptr, kOidCv25519, kKdf256};
+    static const AlgoSpec kBrainpool256   = {"brainpoolp256r1",  19, 2, "(genkey(ecc(curve brainpoolP256r1)(flags nocomp)))", kOidBrainpoolP256, {}};
+    static const AlgoSpec kBrainpool384   = {"brainpoolp384r1",  19, 2, "(genkey(ecc(curve brainpoolP384r1)(flags nocomp)))", kOidBrainpoolP384, {}};
+    static const AlgoSpec kBrainpool512   = {"brainpoolp512r1",  19, 3, "(genkey(ecc(curve brainpoolP512r1)(flags nocomp)))", kOidBrainpoolP512, {}};
+    static const AlgoSpec kBrainpool256Dh = {"brainpoolp256r1ecdh", 18, 2, "(genkey(ecc(curve brainpoolP256r1)(flags nocomp)))", kOidBrainpoolP256, kKdf256};
+    static const AlgoSpec kBrainpool384Dh = {"brainpoolp384r1ecdh", 18, 3, "(genkey(ecc(curve brainpoolP384r1)(flags nocomp)))", kOidBrainpoolP384, kKdf384};
+    static const AlgoSpec kBrainpool512Dh = {"brainpoolp512r1ecdh", 18, 3, "(genkey(ecc(curve brainpoolP512r1)(flags nocomp)))", kOidBrainpoolP512, kKdf512};
+
+    std::string a = strip_and_lower(algorithm);
+    if (a == "rsa" || a == "rsa2048") return &kRsa2048;
+    if (a == "rsa3072") return &kRsa3072;
+    if (a == "rsa4096") return &kRsa4096;
+    if (a == "nistp256") return &kNistP256;
+    if (a == "nistp384") return &kNistP384;
+    if (a == "nistp521") return &kNistP521;
+    if (a == "nistp256ecdh") return &kNistP256Ecdh;
+    if (a == "nistp384ecdh") return &kNistP384Ecdh;
+    if (a == "nistp521ecdh") return &kNistP521Ecdh;
+    if (a == "ed25519") return &kEd25519;
+    if (a == "cv25519" || a == "x25519") return &kCv25519;
+    if (a == "brainpool256" || a == "brainpoolp256" || a == "brainpoolp256r1") return &kBrainpool256;
+    if (a == "brainpool384" || a == "brainpoolp384" || a == "brainpoolp384r1") return &kBrainpool384;
+    if (a == "brainpool512" || a == "brainpoolp512" || a == "brainpoolp512r1" || a == "p512") return &kBrainpool512;
+    if (a == "brainpool256ecdh" || a == "brainpoolp256ecdh" || a == "brainpoolp256r1ecdh") return &kBrainpool256Dh;
+    if (a == "brainpool384ecdh" || a == "brainpoolp384ecdh" || a == "brainpoolp384r1ecdh") return &kBrainpool384Dh;
+    if (a == "brainpool512ecdh" || a == "brainpoolp512ecdh" || a == "brainpoolp512r1ecdh" || a == "p512ecdh") return &kBrainpool512Dh;
+    return nullptr;
+}
 
 // Encodes a big-endian byte buffer as an OpenPGP MPI (2-byte big-endian bit length + trimmed bytes).
 static std::vector<uint8_t> encode_pgp_mpi(const uint8_t *data, size_t len) {
@@ -77,23 +147,39 @@ static void init_gcrypt_once() {
 
 } // namespace
 
+std::string GPGKey::normalize_algorithm(const std::string &algorithm) {
+    const AlgoSpec *spec = lookup_algo_spec(algorithm);
+    return spec ? std::string(spec->canonical) : std::string();
+}
+
 bool GPGKey::is_supported_algorithm(const std::string &algorithm) {
-    return algorithm == "rsa" || algorithm == "rsa2048" || algorithm == "rsa3072" ||
-           algorithm == "rsa4096" || algorithm == "nistp256" || algorithm == "nistp384" ||
-           algorithm == "nistp521" || algorithm == "ed25519" || algorithm == "cv25519";
+    return lookup_algo_spec(algorithm) != nullptr;
+}
+
+uint32_t GPGKey::expected_sha1_chunks(const std::string &algorithm) {
+    const AlgoSpec *spec = lookup_algo_spec(algorithm);
+    if (!spec)
+        throw std::runtime_error("unsupported algorithm: " + algorithm);
+    return spec->est_chunks;
 }
 
 const char *GPGKey::supported_algorithms_help() {
-    return "rsa|rsa2048|rsa3072|rsa4096|nistp256|nistp384|nistp521|ed25519|cv25519";
+    return "rsa|rsa2048|rsa3072|rsa4096|ed25519|cv25519(x25519)|"
+           "nistp256|nistp384|nistp521|brainpool256|brainpool384|brainpool512(p512) "
+           "(append 'ecdh' for NIST/Brainpool encryption subkeys)";
 }
 
 GPGKey::GPGKey(const std::string &algorithm) {
     init_gcrypt_once();
 
-    // Fast lock-free path for Ed25519 & Cv25519 (~1000x higher multi-thread throughput than libgcrypt)
-    if (algorithm == "ed25519") {
-        pk_algo = PK_EDDSA;
-        std::vector<uint8_t> curve_oid = {9, 0x2B, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01};
+    const AlgoSpec *spec = lookup_algo_spec(algorithm);
+    if (!spec)
+        throw std::runtime_error("unsupported algorithm: " + algorithm);
+
+    pk_algo = static_cast<openpgp_pk_algos>(spec->pk_algo);
+
+    // Fast lock-free path for Ed25519 & Cv25519 (~380x/core faster than libgcrypt)
+    if (spec->s_expr == nullptr && pk_algo == PK_EDDSA) {
         uint8_t seed[32], pub[32];
         fast25519::generate_ed25519_keypair(seed, pub);
 
@@ -101,16 +187,14 @@ GPGKey::GPGKey(const std::string &algorithm) {
         q_raw[0] = 0x40;
         std::memcpy(q_raw + 1, pub, 32);
 
-        public_params.push_back(std::move(curve_oid));
+        public_params.push_back(spec->curve_oid);
         public_params.push_back(encode_pgp_mpi(q_raw, sizeof(q_raw)));
         private_params.push_back(encode_pgp_mpi(seed, sizeof(seed)));
         creation_time = 0;
         return;
     }
 
-    if (algorithm == "cv25519") {
-        pk_algo = PK_ECDH;
-        std::vector<uint8_t> curve_oid = {0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x97, 0x55, 0x01, 0x05, 0x01};
+    if (spec->s_expr == nullptr && pk_algo == PK_ECDH) {
         uint8_t d_be[32], pub_le[32];
         fast25519::generate_cv25519_keypair(d_be, pub_le);
 
@@ -118,44 +202,16 @@ GPGKey::GPGKey(const std::string &algorithm) {
         q_raw[0] = 0x40;
         std::memcpy(q_raw + 1, pub_le, 32);
 
-        public_params.push_back(std::move(curve_oid));
+        public_params.push_back(spec->curve_oid);
         public_params.push_back(encode_pgp_mpi(q_raw, sizeof(q_raw)));
-        public_params.push_back(kCv25519KdfParams);
+        public_params.push_back(spec->kdf_params);
         private_params.push_back(encode_pgp_mpi(d_be, sizeof(d_be)));
         creation_time = 0;
         return;
     }
 
-    std::string s_expr;
-    std::vector<uint8_t> curve_oid;
-
-    if (algorithm == "rsa" || algorithm == "rsa2048") {
-        s_expr = "(genkey(rsa(nbits 4:2048)))";
-        pk_algo = PK_RSA;
-    } else if (algorithm == "rsa3072") {
-        s_expr = "(genkey(rsa(nbits 4:3072)))";
-        pk_algo = PK_RSA;
-    } else if (algorithm == "rsa4096") {
-        s_expr = "(genkey(rsa(nbits 4:4096)))";
-        pk_algo = PK_RSA;
-    } else if (algorithm == "nistp256") {
-        s_expr = "(genkey(ecc(curve nistp256)(flags nocomp)))";
-        curve_oid = {8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07};
-        pk_algo = PK_ECDSA;
-    } else if (algorithm == "nistp384") {
-        s_expr = "(genkey(ecc(curve nistp384)(flags nocomp)))";
-        curve_oid = {5, 0x2B, 0x81, 0x04, 0x00, 0x22};
-        pk_algo = PK_ECDSA;
-    } else if (algorithm == "nistp521") {
-        s_expr = "(genkey(ecc(curve nistp521)(flags nocomp)))";
-        curve_oid = {5, 0x2B, 0x81, 0x04, 0x00, 0x23};
-        pk_algo = PK_ECDSA;
-    } else {
-        throw std::runtime_error("unsupported algorithm: " + algorithm);
-    }
-
     gcry_sexp_t tmp = nullptr;
-    GCRY_CALL(gcry_sexp_build, &tmp, nullptr, s_expr.c_str());
+    GCRY_CALL(gcry_sexp_build, &tmp, nullptr, spec->s_expr);
     sexp_ptr genkey_param(tmp, gcry_sexp_release);
 
     GCRY_CALL(gcry_pk_genkey, &tmp, genkey_param.get());
@@ -170,14 +226,18 @@ GPGKey::GPGKey(const std::string &algorithm) {
     if (pk_algo == PK_RSA) {
         public_param_names = "ne";
         private_param_names = "dpqu";
-    } else if (pk_algo == PK_ECDSA) {
-        public_params.push_back(std::move(curve_oid));
+    } else if (pk_algo == PK_ECDSA || pk_algo == PK_ECDH) {
+        public_params.push_back(spec->curve_oid);
         public_param_names = "q";
         private_param_names = "d";
     }
 
     for (char k : public_param_names)
         public_params.emplace_back(load_key_param(public_key, k));
+
+    if (pk_algo == PK_ECDH)
+        public_params.push_back(spec->kdf_params);
+
     for (char k : private_param_names)
         private_params.emplace_back(load_key_param(private_key, k));
 

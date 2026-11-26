@@ -139,10 +139,24 @@ void test_rfc_25519_vectors() {
               << " keys/sec (ed25519+cv25519)\n";
 }
 
-// 2. OpenPGP packet structure & Ed25519/Cv25519 GPGKey checks
+// 2. OpenPGP packet structure & Ed25519/Cv25519/NIST/Brainpool/ECDH GPGKey checks
 void test_gpg_packets() {
-    std::cout << "[2/6] Testing GPGKey packet serialization & lengths...\n";
-    for (const char *algo_c : {"ed25519", "cv25519", "nistp256", "nistp384", "nistp521", "rsa2048"}) {
+    std::cout << "[2/6] Testing GPGKey packet serialization & lengths (all algorithms)...\n";
+    // Verify case/separator-insensitive normalization & aliases
+    check(GPGKey::normalize_algorithm("X25519") == "cv25519", "X25519 alias normalizes to cv25519");
+    check(GPGKey::normalize_algorithm("Brainpool-P512") == "brainpoolp512r1", "Brainpool-P512 normalizes");
+    check(GPGKey::normalize_algorithm("p512") == "brainpoolp512r1", "p512 alias normalizes");
+    check(GPGKey::normalize_algorithm("p512-ecdh") == "brainpoolp512r1ecdh", "p512-ecdh alias normalizes");
+    check(GPGKey::normalize_algorithm("NIST_P384_ECDH") == "nistp384ecdh", "NIST_P384_ECDH normalizes");
+    check(!GPGKey::is_supported_algorithm("nonexistent_curve"), "invalid algo rejected");
+
+    for (const char *algo_c : {
+             "ed25519", "cv25519", "x25519",
+             "nistp256", "nistp384", "nistp521",
+             "nistp256ecdh", "nistp384ecdh", "nistp521ecdh",
+             "brainpool256", "brainpool384", "brainpool512", "p512",
+             "brainpool256ecdh", "brainpool384ecdh", "brainpool512ecdh", "p512ecdh",
+             "rsa2048"}) {
         std::string algo(algo_c);
         GPGKey k(algo);
         k.set_creation_time(1700000000u);
@@ -151,16 +165,20 @@ void test_gpg_packets() {
         check(fpr_pkt[0] == 0x99, algo + " fpr header 0x99");
         check(fpr_pkt[3] == 0x04, algo + " version 4");
         check(k.fingerprint_hex().size() == 40, algo + " 40-char fingerprint");
+        check(sha1_padded_chunk_count(fpr_pkt.size()) == GPGKey::expected_sha1_chunks(algo),
+              algo + " expected_sha1_chunks matches actual padded chunk count");
         if (algo == "ed25519") {
             check(fpr_pkt.size() == 54, "ed25519 fpr packet is 54 bytes (1 chunk)");
-            check(sha1_padded_chunk_count(fpr_pkt.size()) == 1, "ed25519 chunk count == 1");
-            // Secret key MPI must be 32 bytes (249..256 bits) -> total sec_pkt == 90 bytes
             check(sec_pkt.size() == 90, "ed25519 sec packet is 90 bytes (no stripped leading zero)");
         }
-        if (algo == "cv25519") {
+        if (algo == "cv25519" || algo == "x25519") {
             check(fpr_pkt.size() == 59, "cv25519 fpr packet is 59 bytes (2 chunks)");
-            check(sha1_padded_chunk_count(fpr_pkt.size()) == 2, "cv25519 chunk count == 2");
             check(sec_pkt.size() == 95, "cv25519 sec packet is 95 bytes");
+        }
+        if (algo == "brainpool384ecdh") {
+            // 122 bytes crosses the 120-byte SHA-1 padding boundary into 3 chunks!
+            check(fpr_pkt.size() == 122, "brainpool384ecdh fpr packet is 122 bytes");
+            check(sha1_padded_chunk_count(fpr_pkt.size()) == 3, "brainpool384ecdh chunk count == 3");
         }
     }
 }
@@ -294,6 +312,9 @@ void test_generated_cuda_kernel_on_cpu() {
         {"ed25519_distinct", "ed25519", "xxyy|@pal(4)", true, 4097},
         {"ed25519_prefix",   "ed25519", "^[a-f]{3}|^00", false, 4095},
         {"cv25519_2chunk",   "cv25519", "x{3}|ab.|[a-f]{3}|@asc(3)", false, 4099},
+        {"p512_3chunk",      "p512",    "x{3}|(xy){2}|[0-9]{3}", false, 4099},
+        {"p512ecdh_3chunk",  "p512ecdh","x{3}|ab.|@pal(4)", false, 4099},
+        {"bp384ecdh_3chunk", "brainpool-p384-ecdh", "x{3}|@asc(3)", false, 4099},
         {"rsa2048_5chunk",   "rsa2048", "x{3}|(xy){2}|^00*f$", false, 2051},
         {"substr_no_r75",    "ed25519", "*bee*", false, 4096},
     };

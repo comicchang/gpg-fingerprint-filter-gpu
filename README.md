@@ -77,7 +77,12 @@ Positional arguments:
   <output_dir>                  Directory to save matched keys (<ts>-<full_fpr>.gpg)
 
 Options:
-  -a, --algorithm <ALGO>        PGP algorithm: rsa|rsa2048|rsa3072|rsa4096|nistp256|nistp384|nistp521|ed25519|cv25519 [default: rsa]
+  -a, --algorithm <ALGO>        PGP algorithm [default: rsa] (case-insensitive, ignores '-' and '_'):
+                                  RSA:       rsa, rsa2048, rsa3072, rsa4096
+                                  Curve25519: ed25519, cv25519 (alias: x25519)
+                                  NIST ECC:  nistp256, nistp384, nistp521 (+ *ecdh subkeys)
+                                  Brainpool: brainpool256 (brainpoolp256r1), brainpool384 (brainpoolp384r1),
+                                             brainpool512 (brainpoolp512r1, p512) (+ *ecdh subkeys)
   -b, --base-time <TIME>        Base timestamp: 0/now, UNIX epoch, or YYYY-MM-DD [default: now]
   -t, --time-offset <DUR>       Max lookback window (seconds or suffix s/m/h/d/y) [default: 15552000 (180d)]
   -n, --count <N>               Number of keys to generate (0 = unlimited) [default: 1]
@@ -98,8 +103,12 @@ Options:
 # Generate 1 Ed25519 key ending in 8 identical hex digits
 ./gpg-fingerprint-filter-gpu -a ed25519 "x{8}" ./out
 
-# Generate 10 Cv25519 keys across GPUs 0 and 1 with a 2-year timestamp window
-./gpg-fingerprint-filter-gpu -d 0,1 -n 10 -a cv25519 -t 2y "deadbeef|x{10}|(xy){5}" ./cv25519
+# Generate a Brainpool P-512 primary key & matching Brainpool P-512 ECDH encryption subkey
+./gpg-fingerprint-filter-gpu -a p512 "x{8}" ./out
+./gpg-fingerprint-filter-gpu -a p512ecdh "88888888" ./out
+
+# Generate 10 Cv25519 (x25519) keys across GPUs 0 and 1 with a 2-year timestamp window
+./gpg-fingerprint-filter-gpu -d 0,1 -n 10 -a x25519 -t 2y "deadbeef|x{10}|(xy){5}" ./cv25519
 
 # Distinct variables (xxxxyyyy will NOT match aaaaaaaa)
 ./gpg-fingerprint-filter-gpu -a ed25519 --distinct-vars "xxxxyyyy" ./out
@@ -151,12 +160,12 @@ gpg> deluid
 gpg> save
 ```
 
-### 2. Merge Cv25519 Key as an Encryption Subkey
+### 2. Merge Encryption Subkeys (Cv25519 / NIST ECDH / Brainpool ECDH)
 
-Because `cv25519` (ECDH, algo 18) cannot sign its own User ID, it must be imported and attached to an existing primary key (e.g. an `ed25519` primary key):
+Because ECDH encryption algorithms (`cv25519`/`x25519`, `nistp*ecdh`, `brainpool*ecdh`/`p512ecdh`, algo 18) cannot sign their own User ID, import and attach them as encryption subkeys under an existing primary key:
 
-1. The primary key's creation timestamp **must be earlier than or equal to** the `cv25519` subkey's timestamp.
-2. To preserve the exact `cv25519` fingerprint, you must preserve its **creation timestamp** (and keep GnuPG's default Curve25519 KDF: `SHA-256` + `AES-128`).
+1. The primary key's creation timestamp **must be earlier than or equal to** the subkey's timestamp.
+2. To preserve the exact subkey fingerprint, you must preserve its **creation timestamp** (and keep GnuPG's default RFC 6637 KDF: `SHA-256 + AES-128` for 256-bit curves, `SHA-384 + AES-256` for 384-bit curves, `SHA-512 + AES-256` for 512/521-bit curves).
 3. **Important**: After attaching the subkey, if you later remove the temporary `NONAME` primary entry, **do not delete its keygrip file** from `~/.gnupg/private-keys-v1.d/` (both entries share the same keygrip!).
 
 ```bash
