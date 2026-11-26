@@ -142,7 +142,8 @@ void test_rfc_25519_vectors() {
 // 2. OpenPGP packet structure & Ed25519/Cv25519 GPGKey checks
 void test_gpg_packets() {
     std::cout << "[2/6] Testing GPGKey packet serialization & lengths...\n";
-    for (const std::string &algo : {"ed25519", "cv25519", "nistp256", "nistp384", "nistp521", "rsa2048"}) {
+    for (const char *algo_c : {"ed25519", "cv25519", "nistp256", "nistp384", "nistp521", "rsa2048"}) {
+        std::string algo(algo_c);
         GPGKey k(algo);
         k.set_creation_time(1700000000u);
         auto fpr_pkt = k.load_fpr_hash_packet();
@@ -383,7 +384,8 @@ int main() {
 
         const char *cxx_env = std::getenv("CXX");
         std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
-        std::string cmd = cxx + " -std=c++17 -O2 -Wall -Wextra -Werror " + cpp_path + " -o " + bin_path;
+        std::string cmd = cxx + " -std=c++17 -O2 -Wall -Wextra -Wno-unknown-pragmas -Werror " +
+                          cpp_path + " -o " + bin_path;
         check(std::system(cmd.c_str()) == 0, "compile generated CUDA kernel on CPU: " + tc.name);
 
         FILE *pipe = popen(bin_path.c_str(), "r");
