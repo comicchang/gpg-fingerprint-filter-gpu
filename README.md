@@ -1,23 +1,27 @@
 # gpg-fingerprint-filter-gpu
 
-Generate OpenPGP v4 vanity keys whose 40-hex-digit fingerprint matches custom patterns — accelerated on NVIDIA GPUs via fused NVRTC CUDA kernels.
+<p align="center">
+  <img src="docs/assets/openpgp-vanity-keys.svg" alt="OpenPGP Vanity Keys with an illustrated fingerprint" width="720">
+</p>
 
-## Highlights
+Generate OpenPGP v4 keys with fingerprints that match a pattern, such as `deadbeef` or eight identical hex digits. The search tests many possible creation timestamps on an NVIDIA GPU.
 
-- **Fused Single-Kernel NVRTC Engine**: SHA-1 hashing and pattern matching run inside a single JIT-compiled GPU kernel — `h0..h4` never touch global VRAM (**0 bytes** intermediate hash memory, eliminating the DRAM bandwidth bottleneck).
-- **Math & ISA Optimizations (Ampere RTX 3080 → Ada RTX 4090 → Blackwell RTX 5090)**:
-  - **2-way ILP** per thread to hide ALU dependency latency on Ampere (`sm_86`) and saturate unified INT32 cores on Blackwell (`sm_120`).
-  - **Inline PTX `LOP3.B32` & Funnel-Shift (`__funnelshift_l`)** for SHA-1 round functions and message schedule.
-  - **GF(2) Linear Schedule + Constant Folding**: Round 0 and all timestamp-independent SHA-1 chunks (Chunk `1..N-1`) are precomputed on CPU; Chunk 0 uses sparse GF(2) deltas for rounds `1..40`.
-  - **Round-75 Early-Exit**: When the pattern constrains the last 8 hex digits (`h4`), warps check `h4` after Round 75 and skip Rounds 76–79 via `__all_sync(__activemask(), ...)`.
-  - **SWAR 32-bit Bitwise Pattern Matching**: Compiles hex literals, repeats (`x{8}`, `(xy){4}`), character classes (`[0-9]`, `[a-f]`), and runs (`@asc`, `@desc`) into word-level bitwise operations.
-  - **Dual-Stream Async Pipeline & Multi-GPU** (`-d 0,1` / `-d all`).
-- **Lock-Free Fast Ed25519 & Cv25519 Keygen**: Self-contained RFC 8032 / RFC 7748 windowed basepoint scalar multiplication (~1000× faster multi-thread throughput than `libgcrypt`'s globally-locked RNG pool), with Ed25519 leading-zero MPI protection (avoids GnuPG T5120/T5267).
-- **CPU-Only Self-Test Suite (`make test`)**: Verifies crypto vectors, OpenPGP packets, generated CUDA kernel logic (compiled via CPU shims), SWAR pattern matcher, and concurrency without needing a GPU.
+[Quick start](#quick-start) · [Usage](#usage) · [Pattern syntax](#pattern-dsl) · [Import keys](#importing--merging-keys) · [Algorithm costs](docs/algorithm-costs.md)
+
+Forked from [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/gpg-fingerprint-filter-gpu).
+
+## How it works
+
+![The CPU generates a keypair, the GPU searches creation timestamps, and the CPU verifies and saves matches](docs/assets/search-pipeline.svg)
+
+- **GPU search.** An NVRTC-generated CUDA kernel keeps SHA-1 and pattern matching together. It evaluates two timestamps per thread and uses `LOP3.B32` and funnel shifts for SHA-1 rounds.
+- **SHA-1 shortcuts.** The CPU precomputes timestamp-independent message schedules. For eligible suffix patterns, the GPU checks the last fingerprint word after round 75 and skips the final four rounds for warps with no candidate.
+- **Key choices.** Ed25519 and Cv25519 use built-in fixed-base multiplication. RSA, NIST, Brainpool, and SECP-256K1 use libgcrypt. The [algorithm cost table](docs/algorithm-costs.md) shows CPU key generation and per-timestamp GPU work for each choice.
+- **Multiple GPUs.** Select specific devices with `-d 0,1` or use `-d all`. Each device uses two CUDA streams.
 
 ---
 
-## Build & Test
+## Quick start
 
 ### Dependencies
 
@@ -28,12 +32,21 @@ Generate OpenPGP v4 vanity keys whose 40-hex-digit fingerprint matches custom pa
   - macOS (for `make test`): `brew install libgcrypt pkg-config`
 - NVIDIA CUDA Toolkit (Driver API `libcuda` + `libnvrtc`, CUDA 11.1+ recommended; CUDA 12.8+ for native Blackwell `sm_120`, with automatic PTX fallback on older toolkits)
 
-### Compile from Source
+### Test without a GPU
 
 ```bash
-make                    # builds ./gpg-fingerprint-filter-gpu (override CUDA_PATH=/path/to/cuda if needed)
-make test               # runs full CPU verification suite (works on Linux & macOS without a GPU)
+make test
 ```
+
+This runs the curve test vectors, OpenPGP packet checks, pattern-matching tests, and the generated CUDA kernel logic on the CPU.
+
+### Build the CUDA CLI
+
+```bash
+make
+```
+
+Set `CUDA_PATH` when the toolkit is installed outside the detected locations.
 
 ### Run with Docker (NVIDIA Container Toolkit)
 
@@ -126,7 +139,7 @@ Matched keys are automatically saved as `<output_dir>/<timestamp>-<40_HEX_FINGER
 
 ## Pattern DSL
 
-100% backward-compatible with the original syntax, plus modern extensions:
+A plain pattern matches the end of the fingerprint. Use the syntax below for prefixes, alternatives, and more complex patterns.
 
 | Syntax | Meaning | Example |
 |---|---|---|
@@ -168,7 +181,7 @@ gpg> save
 Cv25519 (`cv25519` / `x25519`) and the NIST and Brainpool `ecdh` variants cannot sign their own User ID. Import and attach them as encryption subkeys under an existing primary key:
 
 1. The primary key's creation timestamp **must be earlier than or equal to** the subkey's timestamp.
-2. To preserve the exact subkey fingerprint, you must preserve its **creation timestamp** (and keep GnuPG's default RFC 6637 KDF: `SHA-256 + AES-128` for 256-bit curves, `SHA-384 + AES-256` for 384-bit curves, `SHA-512 + AES-256` for 512/521-bit curves).
+2. To preserve the exact subkey fingerprint, keep its **creation timestamp** and GnuPG's KDF settings (`SHA-256 + AES-128` for 256-bit curves, `SHA-384 + AES-256` for 384-bit curves, `SHA-512 + AES-256` for 512/521-bit curves).
 3. **Important**: After attaching the subkey, if you later remove the temporary `NONAME` primary entry, **do not delete its keygrip file** from `~/.gnupg/private-keys-v1.d/` (both entries share the same keygrip!).
 
 ```bash
