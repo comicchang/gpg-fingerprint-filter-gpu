@@ -139,6 +139,7 @@ void CudaDeviceRunner::bind_ctx() const {
 CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_chunk) {
     bind_ctx();
     std::string cuda_src = generate_fused_cuda_kernel(n_chunk, pattern_);
+    const char *kernel_name = pattern_.sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused";
 
     // Build candidate architecture list:
     // 1) Native SASS CUBIN for exact GPU (sm_86 for RTX 3080, sm_89 for 4090, sm_120 for 5090, etc.)
@@ -175,7 +176,7 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
     std::string last_log;
     for (const auto &cand : candidates) {
         ProgGuard pg;
-        NVRTC_CALL(nvrtcCreateProgram, &pg.prog, cuda_src.c_str(), "sha1_vanity_fused.cu", 0, nullptr, nullptr);
+        NVRTC_CALL(nvrtcCreateProgram, &pg.prog, cuda_src.c_str(), kernel_name, 0, nullptr, nullptr);
 
         const char *opts[] = {cand.flag.c_str(), std_flag};
         nvrtcResult res = nvrtcCompileProgram(pg.prog, 2, opts);
@@ -215,7 +216,7 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
                        cuGetErrorName_wrapper(load_res);
             continue;
         }
-        CUresult fn_res = cuModuleGetFunction(&ck.func, ck.module, "sha1_vanity_fused");
+        CUresult fn_res = cuModuleGetFunction(&ck.func, ck.module, kernel_name);
         if (fn_res != CUDA_SUCCESS) {
             cuModuleUnload(ck.module);
             throw std::runtime_error(std::string("cuModuleGetFunction failed: ") +
@@ -246,32 +247,38 @@ void CudaDeviceRunner::submit_async(int slot, GPGKey &&key, u32 base_time) {
     if (effective_offsets == 0)
         effective_offsets = 1;
 
-    Sha1KeyPrecomp precomp = build_sha1_precomp(key.load_fpr_hash_packet());
-    ensure_kernel_compiled(precomp.n_chunk);
-    CUfunction func = kernel_cache_.at(precomp.n_chunk).func;
-
+    // v4 preimages are 0x99-tagged (SHA-1); v5 (LibrePGP, 0x9A) and v6 (RFC 9580, 0x9B)
+    // preimages are SHA-256. Mismatches would silently hash with the wrong algorithm.
+    const auto packet = key.load_fpr_hash_packet();
+    DIE_ON_ERR(!packet.empty());
+    DIE_ON_ERR((packet[0] == 0x9A || packet[0] == 0x9B) == pattern_.sha256);
     PipelineSlot &s = slots_[slot];
-    s.key.emplace(std::move(key));
-    s.base_time = base_time;
-    s.total_offsets = effective_offsets;
-    s.busy = true;
+    auto launch = [&](u32 chunks, const void *payload) {
+        ensure_kernel_compiled(chunks);
+        CUfunction func = kernel_cache_.at(chunks).func;
+        s.key.emplace(std::move(key));
+        s.base_time = base_time;
+        s.total_offsets = effective_offsets;
+        s.busy = true;
 
-    // 1. Reset match counter (4 bytes) asynchronously on this slot's stream
-    CU_CALL(cuMemsetD32Async, s.d_matches, 0u, 1, s.stream);
+        CU_CALL(cuMemsetD32Async, s.d_matches, 0u, 1, s.stream);
 
-    // 2. Launch fused 2-way ILP kernel (passing c0 + extra[0..n_extra-1] by value via KernelJobArgs)
-    //    cuLaunchKernel reads `args` synchronously before returning, so stack locals are safe.
-    void *args[] = {
-        &precomp.c0,
-        &base_time,
-        &effective_offsets,
-        &s.d_matches,
+        // The driver copies the by-value job argument before returning.
+        void *args[] = {const_cast<void *>(payload), &base_time, &effective_offsets, &s.d_matches};
+        CU_CALL(cuLaunchKernel, func, grid_blocks_, 1, 1, thread_per_block_, 1, 1,
+                0, s.stream, args, nullptr);
     };
-    CU_CALL(cuLaunchKernel,
-            func,
-            grid_blocks_, 1, 1,
-            thread_per_block_, 1, 1,
-            0, s.stream, args, nullptr);
+
+    if (pattern_.sha256) {
+        // 1 padded block for RFC 9580 v6, 2 for LibrePGP v5 (e.g. Ed448/X448). The block
+        // count is both the kernel-cache key and the runtime KernelJobArgs.n_blocks, and the
+        // whole job is passed by value exactly like the SHA-1 c0/extra payload.
+        const Sha256SearchJob job = build_sha256_search_block(packet);
+        launch(job.n_blocks, &job);
+    } else {
+        const Sha1KeyPrecomp precomp = build_sha1_precomp(packet);
+        launch(precomp.n_chunk, &precomp.c0);
+    }
 
     // 3. Async D2H copy of match buffer into pinned host memory
     CU_CALL(cuMemcpyDtoHAsync, s.h_matches, s.d_matches, sizeof(MatchBuffer), s.stream);

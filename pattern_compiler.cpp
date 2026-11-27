@@ -22,8 +22,8 @@ struct Atom {
 // Recursively parses a sequence of tokens until `end_char` ('\0' or ')').
 class SeqParser {
 public:
-    SeqParser(const std::string &s, std::map<char, int> &var_map, int &next_var)
-        : s_(s), var_map_(var_map), next_var_(next_var) {}
+    SeqParser(const std::string &s, std::map<char, int> &var_map, int &next_var, int max_nibbles)
+        : s_(s), max_nibbles_(max_nibbles), var_map_(var_map), next_var_(next_var) {}
 
     std::vector<Atom> parse_all() {
         auto atoms = parse_until('\0');
@@ -35,6 +35,7 @@ public:
 private:
     const std::string &s_;
     size_t pos_ = 0;
+    const int max_nibbles_;
     std::map<char, int> &var_map_;
     int &next_var_;
 
@@ -121,8 +122,8 @@ private:
                 out.push_back(a);
             }
         } else if (name == "pal") {
-            if (n < 2 || n > 40)
-                throw std::runtime_error("@pal(N) requires 2 <= N <= 40");
+            if (n < 2 || n > static_cast<unsigned long>(max_nibbles_))
+                throw std::runtime_error("@pal(N) requires 2 <= N <= " + std::to_string(max_nibbles_));
             size_t half = n / 2;
             std::vector<int> ids(half);
             for (size_t i = 0; i < half; i++)
@@ -156,8 +157,8 @@ private:
             throw std::runtime_error("repetition count {N} out of range");
         }
         pos_++;
-        if (n == 0 || n > 40)
-            throw std::runtime_error("repetition count {N} must be in 1..40");
+        if (n == 0 || n > static_cast<unsigned long>(max_nibbles_))
+            throw std::runtime_error("repetition count {N} must be in 1.." + std::to_string(max_nibbles_));
         return n;
     }
 
@@ -213,8 +214,9 @@ private:
             if (pos_ < s_.size() && s_[pos_] == '{')
                 rep = parse_repeat();
 
-            if (out.size() + chunk.size() * rep > 40)
-                throw std::runtime_error("pattern expands beyond 40 hex digits");
+            if (out.size() + chunk.size() * rep > static_cast<size_t>(max_nibbles_))
+                throw std::runtime_error("pattern expands beyond " + std::to_string(max_nibbles_) +
+                                         " hex digits");
 
             for (unsigned long r = 0; r < rep; r++) {
                 for (const auto &a : chunk)
@@ -225,11 +227,12 @@ private:
     }
 };
 
-// Places atoms onto a 40-nibble PatternClause at specified positions.
+// Places atoms onto a PatternClause covering the active fingerprint width (40 or 64 nibbles).
 static PatternClause build_clause_from_placements(
         const std::vector<std::pair<int, Atom>> &placements,
         bool distinct_vars,
-        const std::set<int> &user_var_ids) {
+        const std::set<int> &user_var_ids,
+        int n_nibbles) {
     PatternClause cl;
     cl.allowed.fill(0xFFFFu);
     cl.var_id.fill(-1);
@@ -237,8 +240,9 @@ static PatternClause build_clause_from_placements(
     for (const auto &kv : placements) {
         int pos = kv.first;
         const Atom &a = kv.second;
-        if (pos < 0 || pos >= 40)
-            throw std::runtime_error("pattern position out of 0..39 range");
+        if (pos < 0 || pos >= n_nibbles)
+            throw std::runtime_error("pattern position out of 0.." + std::to_string(n_nibbles - 1) +
+                                     " range");
         cl.allowed[pos] &= a.allowed;
         if (cl.allowed[pos] == 0)
             throw std::runtime_error("contradictory constraints in pattern");
@@ -254,7 +258,7 @@ static PatternClause build_clause_from_placements(
 
     // Tighten allowed masks for step runs (asc/desc) and propagate across same var_id
     std::map<int, std::vector<int>> var_positions;
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < n_nibbles; i++) {
         if (cl.var_id[i] >= 0)
             var_positions[cl.var_id[i]].push_back(i);
     }
@@ -281,7 +285,7 @@ static PatternClause build_clause_from_placements(
 
     // Compute touched_words bitmask
     uint8_t tw = 0;
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < n_nibbles; i++) {
         if (cl.allowed[i] != 0xFFFFu)
             tw |= static_cast<uint8_t>(1u << (i / 8));
     }
@@ -322,25 +326,26 @@ static std::string nibble_expr(int pos) {
 }
 
 struct ClauseCode {
-    std::string h4_pred;   // Necessary condition using ONLY h4 ("true" if unconstrained on h4)
-    std::string rest_pred; // Remaining conditions (may use h0..h4; "true" if h4_pred is already complete)
+    std::string h4_pred;   // Necessary condition using ONLY the last word ("true" if unconstrained)
+    std::string rest_pred; // Remaining conditions (may use all words; "true" if h4_pred is complete)
 };
 
 // Compiles a single PatternClause into optimal SWAR 32-bit bitwise C/CUDA predicates,
-// split into an h4-only fast guard (for Round 75 early-exit) and remaining checks.
-static ClauseCode emit_clause_swar(const PatternClause &cl) {
+// split into a last-word-only fast guard (h4 for SHA-1 Round 75 early-exit) and remaining checks.
+static ClauseCode emit_clause_swar(const PatternClause &cl, int n_words) {
+    const int guard_w = n_words - 1;
     std::vector<std::string> h4_terms;
     std::vector<std::string> rest_terms;
 
-    auto add_term = [&](bool only_h4, const std::string &expr) {
-        if (only_h4)
+    auto add_term = [&](bool only_guard, const std::string &expr) {
+        if (only_guard)
             h4_terms.push_back(expr);
         else
             rest_terms.push_back(expr);
     };
 
     // 1. Per-word literals + [0-9] + [a-f] SWAR + arbitrary character classes
-    for (int w = 0; w < 5; w++) {
+    for (int w = 0; w < n_words; w++) {
         uint32_t lit_mask = 0, lit_val = 0;
         uint32_t swar_09_m8 = 0, swar_af_m8 = 0;
         std::vector<std::pair<int, uint16_t>> custom_classes;
@@ -367,34 +372,34 @@ static ClauseCode emit_clause_swar(const PatternClause &cl) {
             }
         }
 
-        const bool is_h4 = (w == 4);
+        const bool is_guard = (w == guard_w);
         const std::string hw = "h" + std::to_string(w);
         if (lit_mask != 0) {
             if (lit_mask == 0xFFFFFFFFu)
-                add_term(is_h4, "(" + hw + " == " + hex32(lit_val) + ")");
+                add_term(is_guard, "(" + hw + " == " + hex32(lit_val) + ")");
             else
-                add_term(is_h4, "((" + hw + " & " + hex32(lit_mask) + ") == " + hex32(lit_val) + ")");
+                add_term(is_guard, "((" + hw + " & " + hex32(lit_mask) + ") == " + hex32(lit_val) + ")");
         }
         if (swar_09_m8 != 0) {
-            add_term(is_h4, "((" + hw + " & ((" + hw + " << 1) | (" + hw + " << 2)) & " +
+            add_term(is_guard, "((" + hw + " & ((" + hw + " << 1) | (" + hw + " << 2)) & " +
                                 hex32(swar_09_m8) + ") == 0u)");
         }
         if (swar_af_m8 != 0) {
-            add_term(is_h4, "((" + hw + " & ((" + hw + " << 1) | (" + hw + " << 2)) & " +
+            add_term(is_guard, "((" + hw + " & ((" + hw + " << 1) | (" + hw + " << 2)) & " +
                                 hex32(swar_af_m8) + ") == " + hex32(swar_af_m8) + ")");
         }
         for (const auto &cc : custom_classes) {
             std::ostringstream oss;
             oss << "((" << hex32(cc.second) << " >> " << nibble_expr(cc.first) << ") & 1u)";
-            add_term(is_h4, oss.str());
+            add_term(is_guard, oss.str());
         }
     }
 
     // 2. Backreference variable equalities:
-    //    Partition occurrences by word first so all h4-internal equalities stay in h4_terms!
+    //    Partition occurrences by word first so all guard-word-internal equalities stay in h4_terms!
     //    Merge all same-word edges with the same nibble shift delta `d` into a single SWAR mask!
     std::map<int, std::vector<int>> var_pos;
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < n_words * 8; i++) {
         if (cl.var_id[i] >= 0)
             var_pos[cl.var_id[i]].push_back(i);
     }
@@ -417,12 +422,12 @@ static ClauseCode emit_clause_swar(const PatternClause &cl) {
         if (ps.size() < 2) continue;
 
         // Bucket positions by word
-        std::array<std::vector<int>, 5> by_word;
+        std::array<std::vector<int>, 8> by_word;
         for (int p : ps) by_word[p / 8].push_back(p);
 
         // Within each word, chain consecutive occurrences (automatically captures runs & periods!)
         std::vector<int> word_reps;
-        for (int w = 0; w < 5; w++) {
+        for (int w = 0; w < n_words; w++) {
             auto &wp = by_word[w];
             if (wp.empty()) continue;
             for (size_t k = 1; k < wp.size(); k++) {
@@ -440,10 +445,10 @@ static ClauseCode emit_clause_swar(const PatternClause &cl) {
         // Connect across distinct words: try to align representatives with equal nibble-in-word offset
         // so patterns like (wxyz){4} or xxxxyyyyxxxxyyyy collapse to `h3 == h4`!
         int anchor_word = -1;
-        for (int w = 4; w >= 0; w--) {
+        for (int w = guard_w; w >= 0; w--) {
             if (!by_word[w].empty()) { anchor_word = w; break; }
         }
-        for (int w = 0; w < 5; w++) {
+        for (int w = 0; w < n_words; w++) {
             if (w == anchor_word || by_word[w].empty()) continue;
             int best_p1 = by_word[w].front();
             int best_p2 = by_word[anchor_word].front();
@@ -473,7 +478,7 @@ static ClauseCode emit_clause_swar(const PatternClause &cl) {
         std::string hw = "h" + std::to_string(w);
         std::ostringstream oss;
         oss << "(((" << hw << " ^ (" << hw << " >> " << (d * 4) << ")) & " << hex32(mask) << ") == 0u)";
-        add_term(w == 4, oss.str());
+        add_term(w == guard_w, oss.str());
     }
 
     for (const auto &kv : cross_word_masks) {
@@ -580,7 +585,7 @@ static ClauseCode emit_clause_swar(const PatternClause &cl) {
                         << ") == ((" << hw << " >> 4) & " << hex32(m_odd) << "))";
                 oss << ")";
             }
-            add_term(w == 4, oss.str());
+            add_term(w == guard_w, oss.str());
         } else {
             // Cross-word boundary step (pos = 7,15,23,31 -> pos+1 = 8,16,24,32)
             std::ostringstream oss;
@@ -594,10 +599,10 @@ static ClauseCode emit_clause_swar(const PatternClause &cl) {
 
     // 4. Distinct-variable inequalities
     for (const auto &nq : cl.neq_pairs) {
-        bool both_h4 = (nq.first / 8 == 4) && (nq.second / 8 == 4);
+        bool both_guard = (nq.first / 8 == guard_w) && (nq.second / 8 == guard_w);
         std::ostringstream oss;
         oss << "(" << nibble_expr(nq.first) << " != " << nibble_expr(nq.second) << ")";
-        add_term(both_h4, oss.str());
+        add_term(both_guard, oss.str());
     }
 
     auto join_and = [](const std::vector<std::string> &v) -> std::string {
@@ -625,12 +630,12 @@ struct SplitMix64 {
 };
 
 // Exact single-clause probability calculation (handles literals, classes, backrefs, asc/desc, and distinct_vars).
-static double exact_clause_prob(const PatternClause &cl) {
+static double exact_clause_prob(const PatternClause &cl, int n_nibbles) {
     // If there are no steps and no neq_pairs, probability is purely product over independent components!
     if (cl.steps.empty() && cl.neq_pairs.empty()) {
         double p = 1.0;
         std::set<int> seen_vars;
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < n_nibbles; i++) {
             int pop = __builtin_popcount(cl.allowed[i]);
             if (cl.var_id[i] < 0) {
                 p *= static_cast<double>(pop) / 16.0;
@@ -648,7 +653,7 @@ static double exact_clause_prob(const PatternClause &cl) {
     // General case with steps or neq_pairs: exact per connected component (small!) or inclusion
     // For single clause with steps/neq_pairs, decompose into connected components of positions:
     // Positions linked by same var_id, step, or neq_pair.
-    std::array<int, 40> parent;
+    std::array<int, 64> parent;
     std::iota(parent.begin(), parent.end(), 0);
     auto find_p = [&](int x) {
         while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
@@ -660,7 +665,7 @@ static double exact_clause_prob(const PatternClause &cl) {
     };
 
     std::map<int, int> first_var;
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < n_nibbles; i++) {
         if (cl.var_id[i] >= 0) {
             auto it = first_var.find(cl.var_id[i]);
             if (it == first_var.end()) first_var[cl.var_id[i]] = i;
@@ -671,7 +676,7 @@ static double exact_clause_prob(const PatternClause &cl) {
     for (const auto &nq : cl.neq_pairs) unite(nq.first, nq.second);
 
     std::map<int, std::vector<int>> comps;
-    for (int i = 0; i < 40; i++) comps[find_p(i)].push_back(i);
+    for (int i = 0; i < n_nibbles; i++) comps[find_p(i)].push_back(i);
 
     double total_p = 1.0;
     for (const auto &kv : comps) {
@@ -751,9 +756,12 @@ static double exact_clause_prob(const PatternClause &cl) {
 
 } // namespace
 
-bool CompiledPattern::matches_cpu(const std::array<uint32_t, 5> &h) const {
-    uint8_t nib[40];
-    for (int w = 0; w < 5; w++) {
+bool CompiledPattern::matches_cpu(const uint32_t *h) const {
+    const int words = sha256 ? 8 : 5;
+    const int n_nibbles = words * 8;
+
+    uint8_t nib[64];
+    for (int w = 0; w < words; w++) {
         uint32_t v = h[w];
         for (int j = 0; j < 8; j++)
             nib[w * 8 + j] = static_cast<uint8_t>((v >> ((7 - j) * 4)) & 0xFu);
@@ -761,10 +769,10 @@ bool CompiledPattern::matches_cpu(const std::array<uint32_t, 5> &h) const {
 
     for (const auto &cl : clauses) {
         bool ok = true;
-        int var_val[40];
-        for (int i = 0; i < 40; i++) var_val[i] = -1;
+        int var_val[64];
+        for (int i = 0; i < n_nibbles; i++) var_val[i] = -1;
 
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < n_nibbles; i++) {
             uint8_t d = nib[i];
             if (!((cl.allowed[i] >> d) & 1u)) { ok = false; break; }
             int vid = cl.var_id[i];
@@ -790,12 +798,64 @@ bool CompiledPattern::matches_cpu(const std::array<uint32_t, 5> &h) const {
     return false;
 }
 
+Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet) {
+    // Accepted preimages are `tag || 4-octet length || public key packet body`:
+    //   RFC 9580 v6 : 47 bytes (0x9B + 42), one SHA-256 block after padding.
+    //   LibrePGP v5 : 78/81 bytes for Ed448/X448 (0x9A + 73/76), two blocks after padding.
+    // A message of n bytes needs n + 1 (0x80) + 8 (bit length) <= n_blocks * 64 bytes, so
+    // anything in 10..119 bytes fits the two-block job; shorter messages cannot even hold
+    // the version + creation-time fields the timestamp patch relies on.
+    static constexpr size_t kMinPreimage = 10;
+    static constexpr size_t kMaxPreimage = 2 * 64 - 9; // 119
+    if (packet.size() < kMinPreimage || packet.size() > kMaxPreimage)
+        throw std::runtime_error(
+            "SHA-256 fingerprint preimage must be " + std::to_string(kMinPreimage) + ".." +
+            std::to_string(kMaxPreimage) +
+            " bytes (RFC 9580 v6: 47, LibrePGP v5 Ed448/X448: 78/81), got " +
+            std::to_string(packet.size()));
+
+    const size_t n = packet.size();
+    const uint32_t n_blocks = (n + 9 <= 64) ? 1u : 2u;
+
+    std::array<uint8_t, 128> msg{};
+    std::copy(packet.begin(), packet.end(), msg.begin());
+
+    // Zero only the 4-octet creation-time field at preimage offsets 6..9 (both v5 and v6 put
+    // the key version at offset 5). The kernel ORs each candidate timestamp into message
+    // words 1 and 2 (W1 |= ts >> 16, W2 |= ts << 16).
+    msg[6] = msg[7] = msg[8] = msg[9] = 0;
+
+    // SHA-256 padding: 0x80 right after the message, zeros, then the 64-bit big-endian
+    // bit length in the last 8 bytes of the final block (offset 56 for a single block).
+    msg[n] = 0x80;
+    const uint64_t bit_len = static_cast<uint64_t>(n) * 8ull;
+    const size_t len_off = static_cast<size_t>(n_blocks) * 64 - 8;
+    for (size_t i = 0; i < 8; i++)
+        msg[len_off + i] = static_cast<uint8_t>((bit_len >> (56 - 8 * i)) & 0xFFu);
+
+    Sha256SearchJob job{};
+    job.n_blocks = n_blocks;
+    for (uint32_t b = 0; b < n_blocks; b++) {
+        for (size_t i = 0; i < 16; i++) {
+            const size_t o = static_cast<size_t>(b) * 64 + i * 4;
+            job.w[b][i] = (static_cast<uint32_t>(msg[o + 0]) << 24) |
+                          (static_cast<uint32_t>(msg[o + 1]) << 16) |
+                          (static_cast<uint32_t>(msg[o + 2]) << 8) |
+                          (static_cast<uint32_t>(msg[o + 3]));
+        }
+    }
+    return job;
+}
+
 CompiledPattern compile_pattern_spec(const std::string &input, const PatternCompileOptions &opts) {
     if (input.empty())
         throw std::runtime_error("empty pattern");
 
     CompiledPattern result;
     result.raw_input = input;
+    result.sha256 = opts.sha256;
+    const int n_nibbles = opts.sha256 ? 64 : 40;
+    const int n_words = n_nibbles / 8;
 
     // Split by '|'
     std::vector<std::string> alts;
@@ -849,15 +909,15 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
             std::string inner = body.substr(1, body.size() - 2);
             if (inner.empty())
                 throw std::runtime_error("empty substring pattern '**'");
-            SeqParser parser(inner, var_map, next_var);
+            SeqParser parser(inner, var_map, next_var, n_nibbles);
             auto atoms = parser.parse_all();
             auto uvars = collect_user_vars();
-            for (int off = 0; off <= 40 - static_cast<int>(atoms.size()); off++) {
+            for (int off = 0; off <= n_nibbles - static_cast<int>(atoms.size()); off++) {
                 std::vector<std::pair<int, Atom>> pl;
                 pl.reserve(atoms.size());
                 for (size_t i = 0; i < atoms.size(); i++)
                     pl.emplace_back(off + static_cast<int>(i), atoms[i]);
-                result.clauses.push_back(build_clause_from_placements(pl, opts.distinct_vars, uvars));
+                result.clauses.push_back(build_clause_from_placements(pl, opts.distinct_vars, uvars, n_nibbles));
             }
         } else if (stars.size() == 1) {
             std::string left = body.substr(0, stars[0]);
@@ -870,109 +930,131 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
                 throw std::runtime_error("invalid anchor combination 'pat*$': " + alt);
             std::vector<Atom> latoms, ratoms;
             if (!left.empty()) {
-                SeqParser lp(left, var_map, next_var);
+                SeqParser lp(left, var_map, next_var, n_nibbles);
                 latoms = lp.parse_all();
             }
             if (!right.empty()) {
-                SeqParser rp(right, var_map, next_var);
+                SeqParser rp(right, var_map, next_var, n_nibbles);
                 ratoms = rp.parse_all();
             }
-            if (latoms.size() + ratoms.size() > 40)
-                throw std::runtime_error("pattern exceeds 40 hex digits: " + alt);
+            if (latoms.size() + ratoms.size() > static_cast<size_t>(n_nibbles))
+                throw std::runtime_error("pattern exceeds " + std::to_string(n_nibbles) +
+                                         " hex digits: " + alt);
             auto uvars = collect_user_vars();
             std::vector<std::pair<int, Atom>> pl;
             for (size_t i = 0; i < latoms.size(); i++)
                 pl.emplace_back(static_cast<int>(i), latoms[i]);
-            int roff = 40 - static_cast<int>(ratoms.size());
+            int roff = n_nibbles - static_cast<int>(ratoms.size());
             for (size_t i = 0; i < ratoms.size(); i++)
                 pl.emplace_back(roff + static_cast<int>(i), ratoms[i]);
-            result.clauses.push_back(build_clause_from_placements(pl, opts.distinct_vars, uvars));
+            result.clauses.push_back(build_clause_from_placements(pl, opts.distinct_vars, uvars, n_nibbles));
         } else if (stars.empty()) {
-            SeqParser parser(body, var_map, next_var);
+            SeqParser parser(body, var_map, next_var, n_nibbles);
             auto atoms = parser.parse_all();
             auto uvars = collect_user_vars();
-            if (anchor_start && anchor_end && atoms.size() != 40)
-                throw std::runtime_error("exact ^...$ pattern must be 40 hex digits (use '*' for middle wildcard): " + alt);
-            int off = anchor_start ? 0 : (40 - static_cast<int>(atoms.size()));
+            if (anchor_start && anchor_end && atoms.size() != static_cast<size_t>(n_nibbles))
+                throw std::runtime_error("exact ^...$ pattern must be " + std::to_string(n_nibbles) +
+                                         " hex digits (use '*' for middle wildcard): " + alt);
+            int off = anchor_start ? 0 : (n_nibbles - static_cast<int>(atoms.size()));
             std::vector<std::pair<int, Atom>> pl;
             pl.reserve(atoms.size());
             for (size_t i = 0; i < atoms.size(); i++)
                 pl.emplace_back(off + static_cast<int>(i), atoms[i]);
-            result.clauses.push_back(build_clause_from_placements(pl, opts.distinct_vars, uvars));
+            result.clauses.push_back(build_clause_from_placements(pl, opts.distinct_vars, uvars, n_nibbles));
         } else {
             throw std::runtime_error("at most one internal '*' or surrounding '*...*' is supported: " + alt);
         }
     }
 
-    // Compile all clauses into SWAR predicates + group by shared h4_pred!
-    // Grouping by identical h4_pred automatically factors common guards (e.g. multiple patterns ending in y{4}).
-    std::vector<std::string> h4_order;
-    std::map<std::string, std::vector<std::string>> grouped_by_h4;
-    bool all_have_h4 = !result.clauses.empty();
+    // Compile all clauses into SWAR predicates.
+    std::vector<ClauseCode> clause_codes;
+    clause_codes.reserve(result.clauses.size());
+    for (const auto &cl : result.clauses)
+        clause_codes.push_back(emit_clause_swar(cl, n_words));
 
-    for (const auto &cl : result.clauses) {
-        ClauseCode cc = emit_clause_swar(cl);
-        if (cc.h4_pred == "true")
-            all_have_h4 = false;
-        if (grouped_by_h4.find(cc.h4_pred) == grouped_by_h4.end())
-            h4_order.push_back(cc.h4_pred);
-        grouped_by_h4[cc.h4_pred].push_back(cc.rest_pred);
-    }
+    if (opts.sha256) {
+        // v6 SHA-256: emit one 8-word predicate. SHA-256 has no SHA-1 Round-75 shortcut,
+        // so every clause is evaluated after all 64 rounds.
+        std::ostringstream ss;
+        ss << "__device__ __forceinline__ bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4, u32 h5, u32 h6, u32 h7) {\n";
+        ss << "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4; (void)h5; (void)h6; (void)h7;\n";
+        for (const auto &cc : clause_codes)
+            ss << "    if ((" << cc.h4_pred << ") && (" << cc.rest_pred << ")) return true;\n";
+        ss << "    return false;\n";
+        ss << "}\n";
 
-    result.can_early_exit_r75 = all_have_h4;
-
-    // Emit check_h4(u32 h4) and check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4)
-    std::ostringstream ss;
-    ss << "__device__ __forceinline__ bool check_h4(u32 h4) {\n";
-    if (!all_have_h4) {
-        ss << "    (void)h4;\n    return true;\n";
+        result.cuda_match_functions = ss.str();
+        result.can_early_exit_r75 = false;
     } else {
-        // Check if multiple distinct h4_preds share a common cheap suffix sub-guard
-        // (such as last 4 nibbles equal: ((h4 ^ (h4 >> 4)) & 0x00000FFFu) == 0u).
+        // v4 SHA-1: emit check_h4(u32 h4) and check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4).
+        // Grouping by identical last-word guard automatically factors common guards
+        // (e.g. multiple patterns ending in y{4}).
+        std::vector<std::string> h4_order;
+        std::map<std::string, std::vector<std::string>> grouped_by_h4;
+        bool all_have_h4 = !result.clauses.empty();
+
+        for (const auto &cc : clause_codes) {
+            if (cc.h4_pred == "true")
+                all_have_h4 = false;
+            if (grouped_by_h4.find(cc.h4_pred) == grouped_by_h4.end())
+                h4_order.push_back(cc.h4_pred);
+            grouped_by_h4[cc.h4_pred].push_back(cc.rest_pred);
+        }
+
+        result.can_early_exit_r75 = all_have_h4;
+
+        std::ostringstream ss;
+        ss << "__device__ __forceinline__ bool check_h4(u32 h4) {\n";
+        if (!all_have_h4) {
+            ss << "    (void)h4;\n    return true;\n";
+        } else {
+            // Check if multiple distinct h4_preds share a common cheap suffix sub-guard
+            // (such as last 4 nibbles equal: ((h4 ^ (h4 >> 4)) & 0x00000FFFu) == 0u).
+            for (const auto &h4p : h4_order) {
+                ss << "    if (" << h4p << ") return true;\n";
+            }
+            ss << "    return false;\n";
+        }
+        ss << "}\n\n";
+
+        ss << "__device__ __forceinline__ bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4) {\n";
+        ss << "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4;\n";
         for (const auto &h4p : h4_order) {
-            ss << "    if (" << h4p << ") return true;\n";
+            const auto &rests = grouped_by_h4[h4p];
+            bool has_unconditional = false;
+            for (const auto &r : rests)
+                if (r == "true") has_unconditional = true;
+
+            if (h4p == "true") {
+                if (has_unconditional) {
+                    ss << "    return true;\n";
+                } else {
+                    for (const auto &r : rests)
+                        ss << "    if (" << r << ") return true;\n";
+                }
+            } else {
+                ss << "    if (" << h4p << ") {\n";
+                if (has_unconditional) {
+                    ss << "        return true;\n";
+                } else {
+                    for (const auto &r : rests)
+                        ss << "        if (" << r << ") return true;\n";
+                }
+                ss << "    }\n";
+            }
         }
         ss << "    return false;\n";
+        ss << "}\n";
+
+        result.cuda_match_functions = ss.str();
     }
-    ss << "}\n\n";
 
-    ss << "__device__ __forceinline__ bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4) {\n";
-    ss << "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4;\n";
-    for (const auto &h4p : h4_order) {
-        const auto &rests = grouped_by_h4[h4p];
-        bool has_unconditional = false;
-        for (const auto &r : rests)
-            if (r == "true") has_unconditional = true;
-
-        if (h4p == "true") {
-            if (has_unconditional) {
-                ss << "    return true;\n";
-            } else {
-                for (const auto &r : rests)
-                    ss << "    if (" << r << ") return true;\n";
-            }
-        } else {
-            ss << "    if (" << h4p << ") {\n";
-            if (has_unconditional) {
-                ss << "        return true;\n";
-            } else {
-                for (const auto &r : rests)
-                    ss << "        if (" << r << ") return true;\n";
-            }
-            ss << "    }\n";
-        }
-    }
-    ss << "    return false;\n";
-    ss << "}\n";
-
-    result.cuda_match_functions = ss.str();
-
-    // Estimate overall hit probability using log1p/expm1 so patterns >= 53 bits (down to 2^-160)
+    // Estimate overall hit probability using log1p/expm1 so patterns >= 53 bits (down to 2^-160/2^-256)
     // never suffer IEEE-754 catastrophic cancellation to 0.0.
     double log_miss = 0.0;
     bool guaranteed_hit = false;
     for (const auto &cl : result.clauses) {
-        double pc = std::min(1.0, std::max(0.0, exact_clause_prob(cl)));
+        double pc = std::min(1.0, std::max(0.0, exact_clause_prob(cl, n_nibbles)));
         if (pc >= 1.0) {
             guaranteed_hit = true;
             break;
@@ -982,24 +1064,38 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
     }
     double p_est = guaranteed_hit ? 1.0 : -std::expm1(log_miss);
     if (p_est > 1e-4 && result.clauses.size() > 1) {
-        // Quick Monte Carlo refinement for overlapping easy patterns
+        // Quick Monte Carlo refinement for overlapping easy patterns.
+        // The v4 branch keeps the original three-draw sequence; v6 draws four 64-bit words.
         SplitMix64 rng;
         constexpr int SAMPLES = 200000;
         int hits = 0;
-        for (int s = 0; s < SAMPLES; s++) {
-            uint64_t r0 = rng.next(), r1 = rng.next(), r2 = rng.next();
-            std::array<uint32_t, 5> h = {
-                static_cast<uint32_t>(r0), static_cast<uint32_t>(r0 >> 32),
-                static_cast<uint32_t>(r1), static_cast<uint32_t>(r1 >> 32),
-                static_cast<uint32_t>(r2)
-            };
-            if (result.matches_cpu(h)) hits++;
+        if (result.sha256) {
+            for (int s = 0; s < SAMPLES; s++) {
+                uint64_t r0 = rng.next(), r1 = rng.next(), r2 = rng.next(), r3 = rng.next();
+                std::array<uint32_t, 8> h = {
+                    static_cast<uint32_t>(r0), static_cast<uint32_t>(r0 >> 32),
+                    static_cast<uint32_t>(r1), static_cast<uint32_t>(r1 >> 32),
+                    static_cast<uint32_t>(r2), static_cast<uint32_t>(r2 >> 32),
+                    static_cast<uint32_t>(r3), static_cast<uint32_t>(r3 >> 32)
+                };
+                if (result.matches_cpu(h.data())) hits++;
+            }
+        } else {
+            for (int s = 0; s < SAMPLES; s++) {
+                uint64_t r0 = rng.next(), r1 = rng.next(), r2 = rng.next();
+                std::array<uint32_t, 5> h = {
+                    static_cast<uint32_t>(r0), static_cast<uint32_t>(r0 >> 32),
+                    static_cast<uint32_t>(r1), static_cast<uint32_t>(r1 >> 32),
+                    static_cast<uint32_t>(r2)
+                };
+                if (result.matches_cpu(h)) hits++;
+            }
         }
         if (hits >= 20)
             p_est = static_cast<double>(hits) / static_cast<double>(SAMPLES);
     }
     result.estimated_hit_probability = p_est;
-    result.estimated_difficulty_bits = (p_est > 0.0) ? -std::log2(p_est) : 160.0;
+    result.estimated_difficulty_bits = (p_est > 0.0) ? -std::log2(p_est) : (opts.sha256 ? 256.0 : 160.0);
 
     return result;
 }
@@ -1030,7 +1126,175 @@ std::string load_pattern_file(const std::string &path) {
     return combined;
 }
 
+// Generates the SHA-256 fused kernel source for RFC 9580 v6 (one 64-byte block) and
+// LibrePGP v5 (two blocks) fingerprint preimages. KernelJobArgs carries the padded message
+// blocks; `n_blocks` selects how many are compressed at run time, so the emitted source is
+// the same for n_chunk 1 and 2. Creation-time bytes 6..9 are zero in W1/W2 of block 0 and
+// each candidate creation time is ORed in (W1 |= ts >> 16, W2 |= ts << 16).
+static std::string generate_sha256_cuda_kernel(const CompiledPattern &compiled) {
+    std::ostringstream ss;
+    ss << R"CUDA(
+typedef unsigned int u32;
+typedef unsigned long long u64;
+
+__device__ __forceinline__ u32 rotr32(u32 x, u32 n) {
+    return (x >> n) | (x << (32u - n));
+}
+
+static constexpr u32 MAX_MATCHES = 64u;
+
+static constexpr u32 SHA256_IV0 = 0x6A09E667u;
+static constexpr u32 SHA256_IV1 = 0xBB67AE85u;
+static constexpr u32 SHA256_IV2 = 0x3C6EF372u;
+static constexpr u32 SHA256_IV3 = 0xA54FF53Au;
+static constexpr u32 SHA256_IV4 = 0x510E527Fu;
+static constexpr u32 SHA256_IV5 = 0x9B05688Cu;
+static constexpr u32 SHA256_IV6 = 0x1F83D9ABu;
+static constexpr u32 SHA256_IV7 = 0x5BE0CD19u;
+
+struct MatchBuffer {
+    u32 count;
+    u32 offsets[MAX_MATCHES];
+};
+
+// Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
+struct KernelJobArgs {
+    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
+    u32 w[2][16];   // big-endian words of each padded 64-byte message block
+};
+
+__device__ __forceinline__ u32 sha256_ch(u32 x, u32 y, u32 z) {
+    return z ^ (x & (y ^ z));
+}
+
+__device__ __forceinline__ u32 sha256_maj(u32 x, u32 y, u32 z) {
+    return (x & y) | (z & (x | y));
+}
+
+__device__ __forceinline__ u32 sha256_big_sigma0(u32 x) {
+    return rotr32(x, 2) ^ rotr32(x, 13) ^ rotr32(x, 22);
+}
+
+__device__ __forceinline__ u32 sha256_big_sigma1(u32 x) {
+    return rotr32(x, 6) ^ rotr32(x, 11) ^ rotr32(x, 25);
+}
+
+__device__ __forceinline__ u32 sha256_small_sigma0(u32 x) {
+    return rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3);
+}
+
+__device__ __forceinline__ u32 sha256_small_sigma1(u32 x) {
+    return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
+}
+
+// Compresses one 64-byte block (w[0..15], destroyed by the schedule expansion) into the
+// chaining state st[0..7]: st += working, exactly as SHA-256's feed-forward prescribes, so
+// consecutive calls chain across blocks.
+__device__ __forceinline__ void sha256_compress(u32 (&st)[8], u32 (&w)[16]) {
+    constexpr u32 SHA256_K[64] = {
+        0x428A2F98u, 0x71374491u, 0xB5C0FBCFu, 0xE9B5DBA5u,
+        0x3956C25Bu, 0x59F111F1u, 0x923F82A4u, 0xAB1C5ED5u,
+        0xD807AA98u, 0x12835B01u, 0x243185BEu, 0x550C7DC3u,
+        0x72BE5D74u, 0x80DEB1FEu, 0x9BDC06A7u, 0xC19BF174u,
+        0xE49B69C1u, 0xEFBE4786u, 0x0FC19DC6u, 0x240CA1CCu,
+        0x2DE92C6Fu, 0x4A7484AAu, 0x5CB0A9DCu, 0x76F988DAu,
+        0x983E5152u, 0xA831C66Du, 0xB00327C8u, 0xBF597FC7u,
+        0xC6E00BF3u, 0xD5A79147u, 0x06CA6351u, 0x14292967u,
+        0x27B70A85u, 0x2E1B2138u, 0x4D2C6DFCu, 0x53380D13u,
+        0x650A7354u, 0x766A0ABBu, 0x81C2C92Eu, 0x92722C85u,
+        0xA2BFE8A1u, 0xA81A664Bu, 0xC24B8B70u, 0xC76C51A3u,
+        0xD192E819u, 0xD6990624u, 0xF40E3585u, 0x106AA070u,
+        0x19A4C116u, 0x1E376C08u, 0x2748774Cu, 0x34B0BCB5u,
+        0x391C0CB3u, 0x4ED8AA4Au, 0x5B9CCA4Fu, 0x682E6FF3u,
+        0x748F82EEu, 0x78A5636Fu, 0x84C87814u, 0x8CC70208u,
+        0x90BEFFFAu, 0xA4506CEBu, 0xBEF9A3F7u, 0xC67178F2u
+    };
+
+    u32 a = st[0], b = st[1], c = st[2], d = st[3];
+    u32 e = st[4], f = st[5], g = st[6], h = st[7];
+
+    #pragma unroll
+    for (int i = 0; i < 16; i++) {
+        const u32 t1 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + SHA256_K[i] + w[i];
+        const u32 t2 = sha256_big_sigma0(a) + sha256_maj(a, b, c);
+        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    #pragma unroll
+    for (int i = 16; i < 64; i++) {
+        const u32 wi = w[i & 15] + sha256_small_sigma1(w[(i - 2) & 15]) +
+                       w[(i - 7) & 15] + sha256_small_sigma0(w[(i - 15) & 15]);
+        w[i & 15] = wi;
+        const u32 t1 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + SHA256_K[i] + wi;
+        const u32 t2 = sha256_big_sigma0(a) + sha256_maj(a, b, c);
+        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+
+    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+    st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+}
+
+__device__ __forceinline__ void record_match(MatchBuffer *out, u32 offset) {
+    u32 slot = atomicAdd(&out->count, 1u);
+    if (slot < MAX_MATCHES) {
+        out->offsets[slot] = offset;
+    }
+}
+)CUDA";
+
+    // SWAR pattern predicates: __device__ __forceinline__ bool check_full(u32 h0 .. u32 h7)
+    ss << compiled.cuda_match_functions << "\n";
+
+    ss << R"CUDA(
+extern "C" __global__
+void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets, MatchBuffer *out) {
+    // 64-bit thread index / grid stride so a huge grid (up to UINT32_MAX blocks) cannot
+    // overflow the addressable offset range or the final offset.
+    const u64 tid = (u64)blockIdx.x * (u64)blockDim.x + (u64)threadIdx.x;
+    const u64 stride = (u64)gridDim.x * (u64)blockDim.x;
+    const u64 total64 = (u64)total_offsets;
+
+    for (u64 off64 = tid; off64 < total64; off64 += stride) {
+        const u32 off = (u32)off64;
+        const u32 ts = base_time - off;
+
+        u32 st[8] = {SHA256_IV0, SHA256_IV1, SHA256_IV2, SHA256_IV3,
+                     SHA256_IV4, SHA256_IV5, SHA256_IV6, SHA256_IV7};
+        u32 w[16];
+
+        // Block 0: preimage words with the candidate creation time ORed into W1/W2.
+        #pragma unroll
+        for (int i = 0; i < 16; i++) w[i] = job.w[0][i];
+        w[1] |= (ts >> 16);
+        w[2] |= (ts << 16);
+        sha256_compress(st, w);
+
+        // Block 1 (LibrePGP v5 preimages, e.g. Ed448/X448): the chaining state carries over.
+        if (job.n_blocks > 1u) {
+            #pragma unroll
+            for (int i = 0; i < 16; i++) w[i] = job.w[1][i];
+            sha256_compress(st, w);
+        }
+
+        // No digest is written: compare the final 8 words directly in registers.
+        if (check_full(st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7])) {
+            record_match(out, off);
+        }
+    }
+}
+)CUDA";
+
+    return ss.str();
+}
+
 std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled) {
+    if (compiled.sha256) {
+        // The SHA-256 kernel compresses `job.n_blocks` (1 or 2) blocks at run time, so the
+        // emitted source is identical for n_chunk 1 and 2: either value is a safe cache key.
+        if (n_chunk < 1 || n_chunk > 2)
+            throw std::runtime_error("SHA-256 (v6/v5) patterns require n_chunk 1 or 2");
+        return generate_sha256_cuda_kernel(compiled);
+    }
+
     if (n_chunk < 1 || n_chunk > 11)
         throw std::runtime_error("invalid n_chunk for CUDA kernel generation");
 

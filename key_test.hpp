@@ -33,8 +33,8 @@ struct GpuDeviceInfo {
 // Queries available CUDA devices (safe to call once at startup).
 std::vector<GpuDeviceInfo> list_cuda_devices();
 
-// Per-GPU asynchronous dual-stream fused SHA-1 + SWAR pattern runner.
-// Zero VRAM allocated for intermediate hashes (h[0..4] stay 100% in registers).
+// Per-GPU asynchronous dual-stream fingerprint search and pattern matching.
+// Fingerprint words remain in registers until a match is found.
 class CudaDeviceRunner {
 public:
     static constexpr u32 MAX_MATCHES = 64u;
@@ -65,7 +65,7 @@ public:
     const GpuDeviceInfo &device_info() const { return info_; }
     const std::string &compiled_arch() const { return compiled_arch_; }
 
-    // Pre-compiles the fused kernel for a specific chunk count (e.g. 1 for ed25519, 2 for cv25519).
+    // Pre-compiles the hash kernel for the pattern's fingerprint format and chunk count.
     void ensure_kernel_compiled(u32 n_chunk);
 
     // Submits a key to pipeline slot `slot` (0 or 1) asynchronously.

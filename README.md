@@ -4,7 +4,7 @@
   <img src="docs/assets/openpgp-vanity-keys.svg" alt="OpenPGP Vanity Keys with an illustrated fingerprint" width="720">
 </p>
 
-Generate OpenPGP v4 keys with fingerprints that match a pattern, such as `deadbeef` or eight identical hex digits. The search tests many possible creation timestamps on an NVIDIA GPU.
+Generate OpenPGP v4, LibrePGP v5, or OpenPGP v6 keys with fingerprints that match a pattern, such as `deadbeef` or eight identical hex digits. The search tests possible creation timestamps on an NVIDIA GPU.
 
 [Quick start](#quick-start) · [Usage](#usage) · [Pattern syntax](#pattern-dsl) · [Import keys](#importing--merging-keys) · [Algorithm costs](docs/algorithm-costs.md)
 
@@ -14,9 +14,9 @@ Forked from [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/
 
 ![The CPU generates a keypair, the GPU searches creation timestamps, and the CPU verifies and saves matches](docs/assets/search-pipeline.svg)
 
-- **GPU search.** An NVRTC-generated CUDA kernel keeps SHA-1 and pattern matching together. It evaluates two timestamps per thread and uses `LOP3.B32` and funnel shifts for SHA-1 rounds.
+- **GPU search.** The NVRTC-generated kernel hashes and matches fingerprints without writing intermediate digests. It uses SHA-1 for v4 and SHA-256 for v5/v6. The SHA-1 path evaluates two timestamps per thread and uses `LOP3.B32` and funnel shifts.
 - **SHA-1 shortcuts.** The CPU precomputes timestamp-independent message schedules. For eligible suffix patterns, the GPU checks the last fingerprint word after round 75 and skips the final four rounds for warps with no candidate.
-- **Key choices.** Ed25519 and Cv25519 use built-in fixed-base multiplication. RSA, NIST, Brainpool, and SECP-256K1 use libgcrypt. The [algorithm cost table](docs/algorithm-costs.md) shows CPU key generation and per-timestamp GPU work for each choice.
+- **Key choices.** Ed25519 and both forms of Curve25519 use built-in fixed-base multiplication. Ed448, Cv448, RSA, NIST, Brainpool, and SECP-256K1 use libgcrypt. The [algorithm cost table](docs/algorithm-costs.md) separates CPU key generation from GPU work per timestamp.
 - **Multiple GPUs.** Select specific devices with `-d 0,1` or use `-d all`. Each device uses two CUDA streams.
 
 ---
@@ -93,10 +93,12 @@ Options:
   -a, --algorithm <ALGO>        PGP algorithm [default: rsa] (case-insensitive, ignores '-' and '_'):
                                   RSA:       rsa, rsa2048, rsa3072, rsa4096
                                   Curve25519: ed25519, cv25519 (alias: x25519)
+                                  LibrePGP v5: ed448 (primary), cv448 (alias: x448, encryption subkey)
+                                  OpenPGP v6: ed25519-v6 (primary), x25519-v6 (encryption subkey)
                                   NIST ECC:  nistp256, nistp384, nistp521 (+ *ecdh subkeys)
                                   Brainpool: brainpool256 (brainpoolp256r1), brainpool384 (brainpoolp384r1),
                                              brainpool512 (brainpoolp512r1, p512) (+ *ecdh subkeys)
-                                  Other ECC: SECP-256K1 (ECDSA signing key)
+                                  Other ECC: secp256k1 (ECDSA signing key)
   -b, --base-time <TIME>        Base timestamp: 0/now, UNIX epoch, or YYYY-MM-DD [default: now]
   -t, --time-offset <DUR>       Max lookback window (seconds or suffix s/m/h/d/y) [default: 15552000 (180d)]
   -n, --count <N>               Number of keys to generate (0 = unlimited) [default: 1]
@@ -105,6 +107,7 @@ Options:
   -w, --thread-per-block <N>    CUDA threads per block (multiple of 32) [default: 256]
   -j, --gpg-thread <N>          CPU threads for key generation [default: # of CPUs]
   -f, --pattern-file <FILE>     Load patterns from file (one per line, '#' comments)
+      --primary-key <FILE>      Bind cv448 to an ed448 primary or x25519-v6 to an ed25519-v6 primary
       --distinct-vars           Require distinct variable letters (e.g. x != y)
       --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)
       --dump-kernel             Print generated fused CUDA kernel source and exit
@@ -113,6 +116,8 @@ Options:
 
 GnuPG 2.5.24 with libgcrypt 1.12.4 can sign with secp256k1 keys. Its ECDH encryption path returns `Unknown algorithm` for this curve, so use a supported ECDH curve for encryption subkeys.
 
+
+For OpenPGP v6, GnuPG 2.5.24 requires `--allow-9980` to import and use algorithms 27/25. The first matched `ed25519-v6` key is a complete transferable secret key; add an identity before using it as a primary.
 ### Examples
 
 ```bash
@@ -131,9 +136,16 @@ GnuPG 2.5.24 with libgcrypt 1.12.4 can sign with secp256k1 keys. Its ECDH encryp
 
 # Load patterns from a file & inspect difficulty before running on GPU
 ./gpg-fingerprint-filter-gpu --dry-run -a ed25519 -f patterns.txt
+
+# Create a v6 Ed25519 primary key.
+./gpg-fingerprint-filter-gpu -a ed25519-v6 "x{8}" ./v6-primary
+
+# Search v6 X25519 subkeys against that primary and save complete, bound certificates.
+./gpg-fingerprint-filter-gpu -a x25519-v6 --primary-key ./v6-primary/<TS>-<64_HEX_FINGERPRINT>.gpg \
+  "deadbeef" ./v6-subkeys
 ```
 
-Matched keys are automatically saved as `<output_dir>/<timestamp>-<40_HEX_FINGERPRINT>.gpg` with `0600` permissions and CPU post-verification.
+Matched keys are saved as `<output_dir>/<timestamp>-<fingerprint>.gpg` with `0600` permissions and CPU post-verification. v4 fingerprints contain 40 hex digits; v5/v6 fingerprints contain 64.
 
 ---
 
@@ -150,7 +162,7 @@ A plain pattern matches the end of the fingerprint. Use the syntax below for pre
 | `(...)` & `{N}` | Arbitrarily nested groups & repetition | `((ab){2}c){2}` |
 | `^` / `$` / `*` | Anchors: prefix, suffix, prefix+suffix, substring | `^deadbeef`, `^dead*beef$`, `*cafebabe*` |
 | `@asc(N)` / `@desc(N)` | Strictly ascending / descending hex run (`2..16`) | `@asc(8)` (`01234567`, ..., `89abcdef`) |
-| `@pal(N)` | Palindrome of length `N` (`2..40`) | `@pal(8)` |
+| `@pal(N)` | Palindrome of length `N` (`2..40` for v4, `2..64` for v5/v6) | `@pal(8)` |
 | `\|` | Logical OR of multiple alternatives | `x{10}\|deadbeef\|@asc(8)` |
 
 > Pass `--distinct-vars` if you want different variable letters (like `x` and `y` in `xxxxyyyy`) to never bind to the same hex digit.
@@ -165,7 +177,7 @@ A plain pattern matches the end of the fingerprint. Use the syntax below for pre
 gpg --allow-non-selfsigned-uid --import ./out/<timestamp>-<FINGERPRINT>.gpg
 ```
 
-The generated file uses a placeholder `NONAME` User ID without a self-signature. Add your real UID and delete `NONAME`:
+The generated v4 file uses a placeholder `NONAME` User ID. Add your real UID and delete `NONAME` before using it as a primary key:
 
 ```bash
 gpg --edit-key <FINGERPRINT>
@@ -176,7 +188,31 @@ gpg> deluid
 gpg> save
 ```
 
-### 2. Merge Encryption Subkeys (Cv25519 / NIST ECDH / Brainpool ECDH)
+### 2. Generate and graft OpenPGP v6 keys
+
+v6 uses 64-digit SHA-256 fingerprints. Generate the Ed25519 primary first, then pass that binary, unprotected transferable secret-key file to the X25519 subkey search with `--primary-key`. Each match is exported as a v6 certificate with a signed X25519 subkey binding. The matched subkey fingerprint is preserved. GnuPG 2.5.24 requires `--allow-9980` when importing or using these keys.
+
+```bash
+gpg --homedir ./gnupg-v6 --batch --yes --allow-9980 --import ./v6-primary/<PRIMARY_FILE>.gpg
+gpg --homedir ./gnupg-v6 --batch --yes --allow-9980 --quick-add-uid <PRIMARY_FINGERPRINT> "Your Name <you@example.com>"
+gpg --homedir ./gnupg-v6 --batch --yes --allow-9980 --import ./v6-subkeys/<MATCHED_SUBKEY_FILE>.gpg
+```
+
+The primary must be no newer than any searched subkey timestamp. Use a search window whose earliest timestamp is at or after the primary's creation time. Keep the primary secret key available; `--primary-key` reads its unprotected secret material to make each binding signature. GnuPG 2.5.24 does not accept a raw v6 X25519 subkey packet alone, so the complete-certificate export is the normal graft path.
+
+### 3. Generate and bind LibrePGP v5 keys
+
+`ed448` and `cv448` (`x448`) use the LibrePGP v5 format generated by GnuPG, not the native RFC 9580 v6 Ed448/X448 formats. Each has a 64-digit SHA-256 fingerprint. Generate the Ed448 primary first, then pass its binary, unprotected secret-key file to the Cv448 search. Set the time window so every searched timestamp is at or after the primary's creation time.
+
+```bash
+./gpg-fingerprint-filter-gpu -a ed448 'x{8}' ./v5-primary
+./gpg-fingerprint-filter-gpu -a cv448 --primary-key "${PRIMARY_FILE}" -t 1s 'deadbeef' ./v5-subkeys
+gpg --import "${MATCHED_SUBKEY_FILE}"
+```
+
+Set `PRIMARY_FILE` to the matched file under `./v5-primary` and `MATCHED_SUBKEY_FILE` to the matched certificate under `./v5-subkeys`. The certificate retains the matched subkey fingerprint. Without `--primary-key`, Cv448 saves only a raw secret-subkey packet, not an importable certificate.
+
+### 4. Merge OpenPGP v4 encryption subkeys (Cv25519 / NIST ECDH / Brainpool ECDH)
 
 Cv25519 (`cv25519` / `x25519`) and the NIST and Brainpool `ecdh` variants cannot sign their own User ID. Import and attach them as encryption subkeys under an existing primary key:
 

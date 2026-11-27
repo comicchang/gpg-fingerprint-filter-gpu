@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -53,6 +55,7 @@ struct Config {
     std::string pattern_file;
     std::string output;
     std::string algorithm = "rsa";
+    std::string primary_key_file;      // x25519-v6: v6 Ed25519 primary to graft matched subkeys onto
     std::string device_spec = "0";
     uint32_t base_time = 0;            // 0 = current time
     uint32_t time_offset = 15552000u;  // 180 days default
@@ -229,12 +232,28 @@ static std::string format_eta(double seconds) {
 
 static std::string format_fpr_spaced(const std::string &fpr) {
     std::string out;
-    out.reserve(49);
+    out.reserve(fpr.size() + fpr.size() / 4 + 1);
     for (size_t i = 0; i < fpr.size(); i++) {
         if (i > 0 && (i % 4) == 0) out.push_back(' ');
         out.push_back(fpr[i]);
     }
     return out;
+}
+
+// Reads a whole binary file (used for the v6 primary transferable secret key).
+static std::vector<uint8_t> read_binary_file(const std::string &path, const std::string &what) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("failed to open " + what + " '" + path + "'");
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size < 0)
+        throw std::runtime_error("failed to determine size of " + what + " '" + path + "'");
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> data(static_cast<size_t>(size));
+    if (size > 0 && !in.read(reinterpret_cast<char *>(data.data()), size))
+        throw std::runtime_error("failed to read " + what + " '" + path + "'");
+    return data;
 }
 
 static void write_all_fd(int fd, const void *data, size_t len, const std::string &path) {
@@ -266,6 +285,9 @@ void print_help() {
     printf("  -w, --thread-per-block <N>    CUDA threads per block (multiple of 32, 32..1024) [default: 256]\n");
     printf("  -j, --gpg-thread <N>          CPU threads for key generation [default: # of CPUs]\n");
     printf("  -f, --pattern-file <FILE>     Load patterns from file (one per line, '#' comments)\n");
+    printf("      --primary-key <FILE>      Bind a matching encryption subkey to a binary, unprotected\n");
+    printf("                                primary: cv448 to ed448, or x25519-v6 to ed25519-v6.\n");
+    printf("                                Without it, these algorithms save raw secret-subkey packets.\n");
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print generated fused CUDA kernel source and exit\n");
@@ -274,33 +296,41 @@ void print_help() {
     printf("  deadbeef                      Suffix match (equals 'deadbeef$')\n");
     printf("  ^deadbeef                     Prefix match\n");
     printf("  ^dead*beef$                   Both prefix and suffix match\n");
-    printf("  *cafebabe*                    Match anywhere inside the 40-hex fingerprint\n");
+    printf("  *cafebabe*                    Match anywhere inside the fingerprint\n");
     printf("  x{8}|(xy){4}                  Repeating digits/groups (backreferences g-z)\n");
     printf("  [0-9]{8}                      8 trailing decimal digits (also [a-f], [^0-9], . / ?)\n");
     printf("  @asc(8)|@desc(8)|@pal(8)      Ascending run, descending run, or palindrome\n");
 }
 
+// `primary` is nullptr for v4/standalone-v6 runs; for x25519-v6 graft runs it is the loaded
+// v6 Ed25519 primary whose certificate each matched subkey is bound into.
 static bool save_matched_key(const Config &conf,
                              GPGKey &key,
                              uint32_t ts,
                              const CompiledPattern &compiled,
-                             uint64_t match_idx) {
+                             uint64_t match_idx,
+                             const GPGKey *primary) {
     key.set_creation_time(ts);
     auto fpr_bytes = key.fingerprint_bytes();
-    std::array<uint32_t, 5> h{};
-    for (int i = 0; i < 5; i++) {
+    // v4 post-verification hashes 5 SHA-1 words; v6 hashes all 8 SHA-256 words.
+    const int fpr_words = compiled.sha256 ? 8 : 5;
+    std::array<uint32_t, 8> h{};
+    for (int i = 0; i < fpr_words; i++) {
         h[i] = (static_cast<uint32_t>(fpr_bytes[i * 4 + 0]) << 24) |
                (static_cast<uint32_t>(fpr_bytes[i * 4 + 1]) << 16) |
                (static_cast<uint32_t>(fpr_bytes[i * 4 + 2]) << 8) |
                (static_cast<uint32_t>(fpr_bytes[i * 4 + 3]));
     }
-    if (!compiled.matches_cpu(h)) {
+    if (!compiled.matches_cpu(h.data())) {
         fprintf(stderr, "\n[WARN] GPU candidate failed CPU post-verification (ts=%u) — skipped!\n", ts);
         return false;
     }
 
     std::string fpr_hex = key.fingerprint_hex();
-    auto packet = key.load_seckey_packet();
+    // export_secret_key() reproduces the v4 packet + legacy NONAME UID byte-for-byte and emits
+    // a complete v6 certificate; with a primary, the subkey is bound into that certificate.
+    const std::vector<uint8_t> packet = primary ? key.export_certificate_with_subkey(*primary)
+                                                : key.export_secret_key();
 
     // Open exclusively with strict 0600 permissions so existing keys are never overwritten.
     fs::path out_path;
@@ -323,8 +353,6 @@ static bool save_matched_key(const Config &conf,
 
     try {
         write_all_fd(fd, packet.data(), packet.size(), out_path.string());
-        // Temporary NONAME User ID packet (Tag 13, length 6)
-        write_all_fd(fd, "\xb4\x06NONAME", 8, out_path.string());
         if (::close(fd) != 0) {
             int saved = errno;
             fd = -1;
@@ -372,17 +400,25 @@ static int run_search(const Config &conf) {
 
     PatternCompileOptions popts;
     popts.distinct_vars = conf.distinct_vars;
+    popts.sha256 = GPGKey::is_sha256_algorithm(conf.algorithm);
     CompiledPattern compiled = compile_pattern_spec(pattern_str, popts);
 
-    uint32_t est_chunks = GPGKey::expected_sha1_chunks(conf.algorithm);
-    std::string canonical_algo = GPGKey::normalize_algorithm(conf.algorithm);
+    const std::string canonical_algo = GPGKey::normalize_algorithm(conf.algorithm);
+    uint32_t est_chunks = GPGKey::expected_hash_chunks(conf.algorithm);
     if (conf.dump_kernel) {
         std::cout << generate_fused_cuda_kernel(est_chunks, compiled);
         return 0;
     }
 
-    printf("Algorithm : %s (%u SHA-1 chunk%s)\n",
-           canonical_algo.c_str(), est_chunks, est_chunks > 1 ? "s" : "");
+    const bool cv448 = canonical_algo == "cv448";
+    const bool x25519_v6 = canonical_algo == "x25519-v6";
+    if (!conf.primary_key_file.empty() && !cv448 && !x25519_v6)
+        throw CliUsageError("--primary-key is only supported with -a cv448 or -a x25519-v6 (got '" +
+                            canonical_algo + "')");
+
+    printf("Algorithm : %s (%u SHA-%s chunk%s)\n",
+           canonical_algo.c_str(), est_chunks, popts.sha256 ? "256" : "1",
+           est_chunks > 1 ? "s" : "");
     printf("Pattern   : %zu clause%s | Round-75 Early-Exit: %s | Distinct vars: %s\n",
            compiled.clauses.size(),
            compiled.clauses.size() > 1 ? "s" : "",
@@ -392,6 +428,30 @@ static int run_search(const Config &conf) {
         double expected_hashes = 1.0 / compiled.estimated_hit_probability;
         printf("Difficulty: %.2f bits (~%.3g hashes per match)\n",
                compiled.estimated_difficulty_bits, expected_hashes);
+    }
+
+    const uint32_t base_time = conf.base_time ? conf.base_time : static_cast<uint32_t>(std::time(nullptr));
+
+    std::unique_ptr<GPGKey> primary;
+    if (!conf.primary_key_file.empty()) {
+        const std::vector<uint8_t> blob = read_binary_file(conf.primary_key_file, "primary key file");
+        primary = std::make_unique<GPGKey>(cv448 ? GPGKey::load_v5_ed448_primary(blob)
+                                                 : GPGKey::load_v6_ed25519_primary(blob));
+        // Candidates are base_time - [0, effective_window); every one must be at or after the
+        // primary, otherwise a matched subkey could never be bound into a valid certificate.
+        const uint32_t effective_window = std::max<uint32_t>(1u, std::min(conf.time_offset, base_time));
+        const uint32_t earliest_ts = base_time - (effective_window - 1u);
+        if (!conf.dry_run && primary->get_creation_time() > earliest_ts)
+            throw CliUsageError("primary key was created at " + std::to_string(primary->get_creation_time()) +
+                                ", after the earliest searched subkey timestamp " +
+                                std::to_string(earliest_ts) +
+                                "; use a later --base-time or a smaller --time-offset");
+        printf("Primary   : %s (created %u)\n",
+               format_fpr_spaced(primary->fingerprint_hex()).c_str(),
+               primary->get_creation_time());
+    } else if (cv448 || x25519_v6) {
+        printf("Primary   : none (saving raw secret-subkey packets; pass --primary-key\n"
+               "            to emit a complete certificate instead)\n");
     }
 
     if (conf.dry_run) {
@@ -412,7 +472,6 @@ static int run_search(const Config &conf) {
     auto all_devs = list_cuda_devices();
     auto selected_ids = parse_device_list(conf.device_spec, static_cast<int>(all_devs.size()));
 
-    const uint32_t base_time = conf.base_time ? conf.base_time : static_cast<uint32_t>(std::time(nullptr));
     const size_t n_cpu = conf.gpg_thread > 0
                              ? conf.gpg_thread
                              : std::max<size_t>(1, std::thread::hardware_concurrency());
@@ -463,7 +522,7 @@ static int run_search(const Config &conf) {
                         stop_all.store(true, std::memory_order_relaxed);
                         break;
                     }
-                    if (save_matched_key(conf, batch.key, ts, compiled, cur_m + 1)) {
+                    if (save_matched_key(conf, batch.key, ts, compiled, cur_m + 1, primary.get())) {
                         uint64_t now_m = total_matches.fetch_add(1, std::memory_order_relaxed) + 1;
                         if (conf.target_count > 0 && now_m >= conf.target_count) {
                             stop_all.store(true, std::memory_order_relaxed);
@@ -619,6 +678,8 @@ int main(int argc, char *argv[]) {
                 conf.device_spec = require_value(i, arg);
             } else if (arg == "-f" || arg == "--pattern-file") {
                 conf.pattern_file = require_value(i, arg);
+            } else if (arg == "--primary-key") {
+                conf.primary_key_file = require_value(i, arg);
             } else if (arg == "-m" || arg == "--batch-mode") {
                 // Backward-compatible: accept case-insensitive Y/N/YES/NO/TRUE/FALSE OR bare -m flag.
                 // Intentionally does NOT swallow '0'/'1' so patterns like `-m 0 ./out` remain unambiguous.

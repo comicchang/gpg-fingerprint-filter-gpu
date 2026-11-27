@@ -166,8 +166,8 @@ void test_gpg_packets() {
         check(fpr_pkt[0] == 0x99, algo + " fpr header 0x99");
         check(fpr_pkt[3] == 0x04, algo + " version 4");
         check(k.fingerprint_hex().size() == 40, algo + " 40-char fingerprint");
-        check(sha1_padded_chunk_count(fpr_pkt.size()) == GPGKey::expected_sha1_chunks(algo),
-              algo + " expected_sha1_chunks matches actual padded chunk count");
+        check(sha1_padded_chunk_count(fpr_pkt.size()) == GPGKey::expected_hash_chunks(algo),
+              algo + " expected hash chunk count matches actual padded length");
         if (algo == "ed25519") {
             check(fpr_pkt.size() == 54, "ed25519 fpr packet is 54 bytes (1 chunk)");
             check(sec_pkt.size() == 90, "ed25519 sec packet is 90 bytes (no stripped leading zero)");
@@ -188,6 +188,109 @@ void test_gpg_packets() {
             check(std::equal(oid.begin(), oid.end(), fpr_pkt.begin() + 9), algo + " curve OID");
         }
     }
+
+    for (const char *algo : {"ed25519-v6", "x25519-v6"}) {
+        GPGKey key(algo);
+        key.set_creation_time(0x12345678u);
+        const bool encrypt = std::string(algo) == "x25519-v6";
+        auto prefix = from_hex(encrypt ? "9b0000002a06123456781900000020" :
+                                         "9b0000002a06123456781b00000020");
+        auto packet = key.load_fpr_hash_packet();
+        check(packet.size() == 47 && std::equal(prefix.begin(), prefix.end(), packet.begin()),
+              std::string(algo) + " RFC 9580 fingerprint packet");
+        const auto secret = key.load_seckey_packet();
+        check(secret.size() == 77 && secret[0] == (encrypt ? 0xc7 : 0xc5) && secret[1] == 75 &&
+              std::equal(packet.begin() + 5, packet.end(), secret.begin() + 2) && secret[44] == 0,
+              std::string(algo) + " native unencrypted secret key packet");
+        uint8_t derived[32];
+        if (encrypt)
+            fast25519::x25519_pubkey_from_scalar_le(secret.data() + 45, derived);
+        else
+            fast25519::ed25519_pubkey_from_seed(secret.data() + 45, derived);
+        check(std::equal(derived, derived + 32, packet.begin() + 15),
+              std::string(algo) + " serialized secret derives printed public key");
+        uint8_t digest[32];
+        gcry_md_hash_buffer(GCRY_MD_SHA256, digest, packet.data(), packet.size());
+        const auto actual = key.fingerprint_bytes();
+        check(std::equal(actual.begin(), actual.end(), digest) && key.fingerprint_hex().size() == 64,
+              std::string(algo) + " 256-bit fingerprint");
+    }
+
+    GPGKey primary("ed25519-v6");
+    GPGKey subkey("x25519-v6");
+    primary.set_creation_time(0x12345670u);
+    subkey.set_creation_time(0x12345678u);
+    const auto primary_blob = primary.export_secret_key();
+    auto loaded_primary = GPGKey::load_v6_ed25519_primary(primary_blob);
+    const auto primary_meta = GPGKey::read_v6_primary_metadata(primary_blob);
+    check(primary_meta.valid && loaded_primary.fingerprint_hex() == primary.fingerprint_hex(),
+          "v6 primary reload preserves fingerprint");
+    check(subkey.set_primary_metadata(primary_meta), "v6 subkey accepts older primary metadata");
+    const auto grafted = subkey.export_certificate_with_subkey(loaded_primary);
+    check(grafted.size() > primary_blob.size() + subkey.load_seckey_packet().size(),
+          "v6 graft contains primary, subkey, and binding signature");
+    GPGKey newer("x25519-v6");
+    newer.set_creation_time(0x12345670u - 1u);
+    check(!newer.set_primary_metadata(primary_meta), "v6 subkey rejects newer primary ordering");
+
+    // LibrePGP v5 (Ed448 primary + Cv448/X448 encryption subkey) packet & binding checks
+    check(GPGKey::normalize_algorithm("X448") == "cv448", "X448 alias normalizes to cv448");
+    check(GPGKey::is_v5_algorithm("ed448") && GPGKey::is_v5_algorithm("x448"), "v5 algorithm predicate");
+    check(GPGKey::is_sha256_algorithm("ed448") && GPGKey::is_sha256_algorithm("cv448") &&
+          GPGKey::is_sha256_algorithm("ed25519-v6") && !GPGKey::is_sha256_algorithm("ed25519"),
+          "SHA-256 algorithm predicate");
+
+    for (const char *algo : {"ed448", "cv448", "x448"}) {
+        GPGKey k5(algo);
+        k5.set_creation_time(0x65432100u);
+        const bool is_sub = (std::string(algo) != "ed448");
+        auto pkt5 = k5.load_fpr_hash_packet();
+        check(pkt5[0] == 0x9A && pkt5[5] == 0x05, std::string(algo) + " LibrePGP v5 0x9A header");
+        check(pkt5.size() == (is_sub ? 81u : 78u), std::string(algo) + " v5 preimage length");
+        check(GPGKey::expected_hash_chunks(algo) == 2u, std::string(algo) + " expects 2 SHA-256 chunks");
+        auto sec5 = k5.load_seckey_packet();
+        check(sec5[0] == (is_sub ? 0xC7 : 0xC5), std::string(algo) + " v5 new-format secret key tag");
+        uint8_t digest[32];
+        gcry_md_hash_buffer(GCRY_MD_SHA256, digest, pkt5.data(), pkt5.size());
+        const auto actual = k5.fingerprint_bytes();
+        check(std::equal(actual.begin(), actual.end(), digest) && k5.fingerprint_hex().size() == 64,
+              std::string(algo) + " 64-hex SHA-256 fingerprint");
+    }
+
+    GPGKey v5_pri("ed448");
+    GPGKey v5_sub("cv448");
+    v5_pri.set_creation_time(0x65432100u);
+    v5_sub.set_creation_time(0x65432110u);
+    const auto v5_pri_blob = v5_pri.export_secret_key();
+    auto loaded_v5_pri = GPGKey::load_v5_ed448_primary(v5_pri_blob);
+    check(loaded_v5_pri.fingerprint_hex() == v5_pri.fingerprint_hex() &&
+          loaded_v5_pri.get_creation_time() == v5_pri.get_creation_time(),
+          "v5 Ed448 primary reload preserves fingerprint and timestamp");
+    const auto v5_bound = v5_sub.export_certificate_with_subkey(loaded_v5_pri);
+    check(v5_bound.size() > v5_pri_blob.size() + v5_sub.load_seckey_packet().size(),
+          "v5 bound certificate contains primary, subkey, and binding signature");
+
+    // Reject subkey created earlier than primary
+    GPGKey v5_sub_early("cv448");
+    v5_sub_early.set_creation_time(0x65432100u - 1u);
+    bool v5_order_threw = false;
+    try {
+        (void)v5_sub_early.export_certificate_with_subkey(loaded_v5_pri);
+    } catch (const std::runtime_error &) {
+        v5_order_threw = true;
+    }
+    check(v5_order_threw, "v5 subkey binding rejects creation time earlier than primary");
+
+    // Reject corrupted v5 primary checksum
+    auto bad_v5_blob = v5_pri_blob;
+    bad_v5_blob[141] ^= 0xFF;
+    bool v5_csum_threw = false;
+    try {
+        (void)GPGKey::load_v5_ed448_primary(bad_v5_blob);
+    } catch (const std::runtime_error &) {
+        v5_csum_threw = true;
+    }
+    check(v5_csum_threw, "load_v5_ed448_primary rejects corrupted secret key checksum");
 }
 
 // 3. SHA-1 padding boundary + GF(2) precomputation exactness across ALL chunk counts
@@ -299,10 +402,18 @@ void test_pattern_dsl_and_errors() {
     auto p_128bit = compile_pattern_spec("0123456789abcdef0123456789abcdef");
     check(p_128bit.estimated_difficulty_bits > 127.9 && p_128bit.estimated_difficulty_bits < 128.1,
           "128-bit pattern difficulty == 128.0 bits");
+
+    const std::string full_v6 = "a" + std::string(62, '0') + "b";
+    const auto v6_exact = compile_pattern_spec("^" + full_v6 + "$", {false, true});
+    std::array<uint32_t, 8> h6 = {0xa0000000u, 0, 0, 0, 0, 0, 0, 0xbu};
+    check(v6_exact.matches_cpu(h6.data()) && v6_exact.estimated_difficulty_bits == 256.0,
+          "v6 exact pattern uses all 64 digits");
+    h6[7] = 0;
+    check(!v6_exact.matches_cpu(h6.data()), "v6 exact pattern rejects a different final word");
 }
 
-// 5. Compile & execute the EXACT generated CUDA fused kernel (with CPU shims) and verify
-//    bit-for-bit equality against libgcrypt SHA-1 + reference CPU pattern matcher!
+// 5. Execute the generated CUDA kernels with CPU shims and compare their offsets
+// with libgcrypt fingerprints and the CPU pattern matcher.
 void test_generated_cuda_kernel_on_cpu() {
     std::cout << "[5/6] Compiling & executing exact generated fused CUDA kernels on CPU...\n";
 
@@ -324,23 +435,41 @@ void test_generated_cuda_kernel_on_cpu() {
         {"bp384ecdh_3chunk", "brainpool-p384-ecdh", "x{3}|@asc(3)", false, 4099},
         {"rsa2048_5chunk",   "rsa2048", "x{3}|(xy){2}|^00*f$", false, 2051},
         {"substr_no_r75",    "ed25519", "*bee*", false, 4096},
+        {"ed25519_v6", "ed25519-v6", "^0*0$|[0-9]{4}|@asc(3)", false, 4099},
+        {"x25519_v6", "x25519-v6", "^g1*g$|*bed*|@pal(4)", true, 4097},
+        {"ed448_v5", "ed448", "^0*0$", false, 4099},
+        {"cv448_v5", "cv448", "^a*f$", false, 4097},
     };
 
     for (size_t ci = 0; ci < cases.size(); ci++) {
         const auto &tc = cases[ci];
         GPGKey key(tc.algo);
         auto fpr_pkt = key.load_fpr_hash_packet();
-        Sha1KeyPrecomp pre = build_sha1_precomp(fpr_pkt);
-        CompiledPattern pat = compile_pattern_spec(tc.pattern, {tc.distinct});
-        std::string ksrc = generate_fused_cuda_kernel(pre.n_chunk, pat);
+        const bool sha256 = fpr_pkt[0] == 0x9A || fpr_pkt[0] == 0x9B;
+        const uint32_t chunks = sha256 ? GPGKey::expected_hash_chunks(tc.algo)
+                                       : sha1_padded_chunk_count(fpr_pkt.size());
+        CompiledPattern pat = compile_pattern_spec(tc.pattern, {tc.distinct, sha256});
+        std::string ksrc = generate_fused_cuda_kernel(chunks, pat);
 
-        // Compute ground truth matches using libgcrypt SHA-1 + CompiledPattern::matches_cpu
-        const uint32_t base_time = 1700000000u;
+        // Compute ground truth with libgcrypt and the CPU matcher.
+        const uint32_t base_time = 0x65010008u; // Exercises a low-half timestamp rollover.
         std::vector<uint32_t> expected_offsets;
         for (uint32_t off = 0; off < tc.n_offsets; off++) {
-            auto h = ref_sha1_words(fpr_pkt, base_time - off);
-            if (pat.matches_cpu(h))
-                expected_offsets.push_back(off);
+            const uint32_t ts = base_time - off;
+            if (!sha256) {
+                if (pat.matches_cpu(ref_sha1_words(fpr_pkt, ts)))
+                    expected_offsets.push_back(off);
+            } else {
+                key.set_creation_time(ts);
+                const auto digest = key.fingerprint_bytes();
+                std::array<uint32_t, 8> h{};
+                for (size_t w = 0; w < h.size(); ++w) {
+                    for (size_t j = 0; j < 4; ++j)
+                        h[w] = (h[w] << 8) | digest[w * 4 + j];
+                }
+                if (pat.matches_cpu(h.data()))
+                    expected_offsets.push_back(off);
+            }
         }
         check(!expected_offsets.empty(), tc.name + " should have >= 1 expected hit in test window");
 
@@ -390,7 +519,8 @@ int main() {
         blockIdx.x = bx;
         for (unsigned int tx = 0; tx < blockDim.x; tx++) {
             threadIdx.x = tx;
-            sha1_vanity_fused(job, )CPP" << base_time << "u, " << tc.n_offsets << R"CPP(u, &out);
+            )CPP" << (sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused") << "(job, "
+                  << base_time << "u, " << tc.n_offsets << R"CPP(u, &out);
         }
     }
 
@@ -403,11 +533,17 @@ int main() {
 )CPP";
         }
 
-        // Write precomp binary payload (&pre.c0, size = sizeof(c0) + (n_chunk-1)*sizeof(extra[0]))
+        // Pass the same by-value job bytes as the CUDA driver receives.
         {
             std::ofstream jf(job_path, std::ios::binary);
-            size_t payload_sz = sizeof(Sha1Chunk0Precomp) + (pre.n_chunk - 1) * sizeof(Sha1ExtraChunk);
-            jf.write(reinterpret_cast<const char *>(&pre.c0), static_cast<std::streamsize>(payload_sz));
+            if (sha256) {
+                const auto job = build_sha256_search_block(fpr_pkt);
+                jf.write(reinterpret_cast<const char *>(&job), sizeof(job));
+            } else {
+                const auto pre = build_sha1_precomp(fpr_pkt);
+                size_t payload_sz = sizeof(pre.c0) + (chunks - 1) * sizeof(pre.extra[0]);
+                jf.write(reinterpret_cast<const char *>(&pre.c0), static_cast<std::streamsize>(payload_sz));
+            }
         }
 
         const char *cxx_env = std::getenv("CXX");
@@ -447,8 +583,8 @@ int main() {
         std::remove(cpp_path.c_str());
         std::remove(bin_path.c_str());
         std::remove(job_path.c_str());
-        std::cout << "      [OK] " << tc.name << " (" << pre.n_chunk << " chunk"
-                  << (pre.n_chunk > 1 ? "s" : "") << ", r75=" << (pat.can_early_exit_r75 ? "ON" : "OFF")
+        std::cout << "      [OK] " << tc.name << " (" << chunks << " chunk"
+                  << (chunks > 1 ? "s" : "") << ", r75=" << (pat.can_early_exit_r75 ? "ON" : "OFF")
                   << ", verified " << got_total_count << " hits across " << tc.n_offsets << " offsets)\n";
     }
 }
