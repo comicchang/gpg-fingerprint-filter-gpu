@@ -8,6 +8,16 @@
 #include <utility>
 #include <vector>
 
+// GPU kernel dialect / backend kind. The pattern frontend, probability estimation and CPU
+// evaluator are shared; only the emitted kernel source differs.
+enum class GpuBackendKind {
+    Cuda,
+    Metal,
+};
+
+const char *gpu_backend_name(GpuBackendKind backend);          // "cuda" / "metal"
+GpuBackendKind gpu_backend_from_name(const std::string &name); // throws std::runtime_error
+
 struct PatternCompileOptions {
     bool distinct_vars = false; // If true, distinct variable letters (e.g. x, y) must match distinct hex digits
     bool sha256 = false;        // If true, patterns target the 64-nibble (256-bit) OpenPGP v5/v6 SHA-256 fingerprint
@@ -37,7 +47,8 @@ struct CompiledPattern {
     bool sha256 = false; // false => 40-nibble SHA-1 (v4), true => 64-nibble SHA-256 (v5 LibrePGP / v6 RFC 9580)
     std::vector<PatternClause> clauses;
 
-    // Generated CUDA device functions:
+    // Generated CUDA-dialect device functions (kept for backwards compatibility; the canonical
+    // entry point is generate_match_functions(backend, compiled)):
     //   v4: __device__ __forceinline__ bool check_h4(u32 h4)
     //       __device__ __forceinline__ bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4)
     //   v5/v6: __device__ __forceinline__ bool check_full(u32 h0, ..., u32 h7)
@@ -98,7 +109,15 @@ struct Sha256SearchJob {
 // block. Any other length throws std::runtime_error.
 Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet);
 
-// Generates the complete fused NVRTC CUDA kernel source specialized for `n_chunk` and `compiled`.
+// Emits the SWAR pattern predicates (check_h4 / check_full) in the requested kernel dialect:
+//   CUDA : __device__ __forceinline__
+//   Metal: static inline (MSL, uses metal_stdlib / `using namespace metal;` at kernel scope)
+std::string generate_match_functions(GpuBackendKind backend, const CompiledPattern &compiled);
+
+// Generates the complete fused kernel source specialized for `n_chunk` and `compiled` in the
+// requested dialect. The algorithm, SWAR predicates and 2-way ILP structure are identical; only
+// the backend primitives differ.
+//
 // For v4 SHA-1 patterns (compiled.sha256 == false) `n_chunk` must be 1..11.
 // For SHA-256 patterns (compiled.sha256 == true) `n_chunk` must be 1 or 2; the emitted source
 // is identical for both values (the kernel compresses `job.n_blocks` blocks at run time), so
@@ -108,11 +127,16 @@ Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet);
 //   - Zero global memory fingerprint traffic (all words stay register-resident)
 //   - 2-way ILP per thread (feeds Ampere sm_86 & Blackwell sm_120 dual/unified INT32 pipes)
 //   - Precomputed Chunk 0 Round 0 + GF(2) Wbase[16..40] + constant extra-chunk WK[0..79]
-//   - Inline PTX LOP3.B32 & funnel-shift SHF for SHA-1 rounds & message schedule
-//   - Automatic Round-75 Early-Exit with warp __all_sync pruning when can_early_exit_r75 == true
+//   - CUDA: inline PTX LOP3.B32 & funnel-shift SHF; Metal: MSL rotate() + boolean logic
+//   - Automatic Round-75 Early-Exit with warp __all_sync / simd_all pruning when
+//     can_early_exit_r75 == true
 //   - SHA-256: 1 or 2 padded blocks with chaining state carried across them, static 64
 //     rounds per block, candidate timestamp split across W1/W2 of block 0
 //   - SWAR 32-bit bitwise pattern matching + atomic match ring buffer (no data race)
+std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
+                                  const CompiledPattern &compiled);
+
+// Backwards-compatible CUDA-only entry point.
 std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled);
 
 #endif

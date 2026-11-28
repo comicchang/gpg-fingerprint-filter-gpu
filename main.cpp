@@ -33,7 +33,7 @@ extern "C" {
 }
 
 #include "gpg_helper.hpp"
-#include "key_test.hpp"
+#include "gpu_runner.hpp"
 #include "pattern_compiler.hpp"
 #include "sha1_precomp.hpp"
 
@@ -58,14 +58,16 @@ struct Config {
     std::string algorithm = "rsa";
     std::string primary_key_file;      // x25519-v6: v6 Ed25519 primary to graft matched subkeys onto
     std::string device_spec = "0";
+    std::string backend = "auto";      // auto | cuda | metal (kernel inspection; the runner is build-time)
     uint32_t base_time = 0;            // 0 = current time
     uint32_t time_offset = 15552000u;  // 180 days default
-    uint32_t thread_per_block = 256u;  // optimal for 2-way ILP on Ampere/Ada/Blackwell
+    uint32_t thread_per_block = 256u;  // optimal for 2-way ILP on Ampere/Ada/Blackwell & Apple GPUs
     size_t gpg_thread = 0;             // 0 = auto hardware_concurrency
     uint64_t target_count = 1;         // 0 = unlimited
     bool distinct_vars = false;
     bool dry_run = false;
     bool dump_kernel = false;
+    bool device_info = false;
 };
 
 // Strict non-empty ASCII decimal uint64_t parser (rejects whitespace, signs, trailing junk, overflow).
@@ -290,8 +292,10 @@ void print_help() {
     printf("  -t, --time-offset <DUR>       Max lookback window (seconds or suffix s/m/h/d/y) [default: 15552000 (180d)]\n");
     printf("  -n, --count <N>               Number of keys to generate (0 = unlimited) [default: 1]\n");
     printf("  -m, --batch-mode [Y/N]        Continue after match (shorthand for -n 0) [default: N]\n");
-    printf("  -d, --device <IDS|all>        CUDA device id(s), e.g. '0', '0,1', 'all' [default: 0]\n");
-    printf("  -w, --thread-per-block <N>    CUDA threads per block (multiple of 32, 32..1024) [default: 256]\n");
+    printf("  -d, --device <IDS|all>        GPU device id(s), e.g. '0', '0,1', 'all' [default: 0]\n");
+    printf("  -w, --thread-per-block <N>    Threads per block/threadgroup (multiple of 32, 32..1024) [default: 256]\n");
+    printf("      --backend <cuda|metal>    Kernel dialect for --dump-kernel/--dry-run (default: platform)\n");
+    printf("      --device-info             List detected %s GPUs and exit\n", platform_default_gpu_backend());
     printf("  -j, --gpg-thread <N>          CPU threads for key generation [default: # of CPUs]\n");
     printf("  -f, --pattern-file <FILE>     Load patterns from file (one per line, '#' comments)\n");
     printf("      --primary-key <FILE>      Bind a matching encryption subkey to a binary, unprotected\n");
@@ -299,7 +303,7 @@ void print_help() {
     printf("                                Without it, these algorithms save raw secret-subkey packets.\n");
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
-    printf("      --dump-kernel             Print generated fused CUDA kernel source and exit\n");
+    printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
     printf("  -h, --help                    Show this help message\n\n");
     printf("Pattern DSL examples:\n");
     printf("  deadbeef                      Suffix match (equals 'deadbeef$')\n");
@@ -420,10 +424,13 @@ static int run_search(const Config &conf) {
     popts.sha256 = GPGKey::is_sha256_algorithm(conf.algorithm);
     CompiledPattern compiled = compile_pattern_spec(pattern_str, popts);
 
+    const GpuBackendKind backend_kind = gpu_backend_from_name(
+        conf.backend == "auto" ? platform_default_gpu_backend() : conf.backend);
+
     const std::string canonical_algo = GPGKey::normalize_algorithm(conf.algorithm);
     uint32_t est_chunks = GPGKey::expected_hash_chunks(conf.algorithm);
     if (conf.dump_kernel) {
-        std::cout << generate_fused_cuda_kernel(est_chunks, compiled);
+        std::cout << generate_fused_kernel(backend_kind, est_chunks, compiled);
         return 0;
     }
 
@@ -472,9 +479,16 @@ static int run_search(const Config &conf) {
     }
 
     if (conf.dry_run) {
-        printf("\n[Dry-run] Generated SWAR match predicates:\n%s", compiled.cuda_match_functions.c_str());
+        printf("\n[Dry-run] Generated SWAR match predicates (%s dialect):\n%s",
+               gpu_backend_name(backend_kind),
+               generate_match_functions(backend_kind, compiled).c_str());
         return 0;
     }
+
+    if (std::string(compiled_gpu_backend()) != gpu_backend_name(backend_kind))
+        throw CliUsageError(std::string("this binary was built with the ") + compiled_gpu_backend() +
+                            " backend; --backend " + gpu_backend_name(backend_kind) +
+                            " is only usable with --dump-kernel/--dry-run");
 
     if (conf.output.empty())
         throw CliUsageError("missing <output_dir> argument");
@@ -493,7 +507,7 @@ static int run_search(const Config &conf) {
         }
     }
 
-    auto all_devs = list_cuda_devices();
+    auto all_devs = list_gpu_devices();
     auto selected_ids = parse_device_list(conf.device_spec, static_cast<int>(all_devs.size()));
 
     const size_t n_cpu = conf.gpg_thread > 0
@@ -507,15 +521,15 @@ static int run_search(const Config &conf) {
            n_cpu);
 
     // Initialize GPU runners and JIT-compile fused kernels before starting search
-    std::vector<std::unique_ptr<CudaDeviceRunner>> runners;
+    std::vector<std::unique_ptr<GpuDeviceRunner>> runners;
     runners.reserve(selected_ids.size());
     for (int id : selected_ids) {
-        auto runner = std::make_unique<CudaDeviceRunner>(id, conf.time_offset, conf.thread_per_block, compiled);
+        auto runner = create_gpu_runner(id, conf.time_offset, conf.thread_per_block, compiled);
         runner->ensure_kernel_compiled(est_chunks);
         const auto &di = runner->device_info();
-        printf("GPU #%d    : %s (CC %d.%d, %d SMs, target %s, block=%u)\n",
-               di.ordinal, di.name.c_str(), di.major, di.minor, di.sm_count,
-               runner->compiled_arch().c_str(), conf.thread_per_block);
+        printf("GPU #%d    : %s [%s] (%s, block=%u)\n",
+               di.ordinal, di.name.c_str(), di.backend.c_str(), di.detail.c_str(),
+               conf.thread_per_block);
         runners.push_back(std::move(runner));
     }
     fflush(stdout);
@@ -531,9 +545,9 @@ static int run_search(const Config &conf) {
 
     auto t0 = std::chrono::steady_clock::now();
 
-    auto gpu_loop = [&](CudaDeviceRunner *runner) {
+    auto gpu_loop = [&](GpuDeviceRunner *runner) {
         try {
-            auto handle_batch = [&](std::optional<CudaDeviceRunner::CollectedBatch> &batch_opt) {
+            auto handle_batch = [&](std::optional<GpuDeviceRunner::CollectedBatch> &batch_opt) {
                 if (!batch_opt.has_value()) return;
                 auto &batch = *batch_opt;
                 total_hashes.fetch_add(batch.tested_count, std::memory_order_relaxed);
@@ -557,7 +571,7 @@ static int run_search(const Config &conf) {
             };
 
             // Prime dual-stream pipeline (2 slots in flight)
-            for (int slot = 0; slot < CudaDeviceRunner::NUM_SLOTS; slot++) {
+            for (int slot = 0; slot < GpuDeviceRunner::NUM_SLOTS; slot++) {
                 if (g_stop_signal || stop_all.load(std::memory_order_relaxed)) break;
                 auto key_opt = key_worker.recv_key();
                 if (!key_opt.has_value()) break;
@@ -577,7 +591,7 @@ static int run_search(const Config &conf) {
             }
 
             // Drain remaining in-flight slot(s)
-            for (int slot = 0; slot < CudaDeviceRunner::NUM_SLOTS; slot++) {
+            for (int slot = 0; slot < GpuDeviceRunner::NUM_SLOTS; slot++) {
                 if (runner->slot_busy(slot)) {
                     auto batch = runner->collect_slot(slot);
                     handle_batch(batch);
@@ -726,6 +740,13 @@ int main(int argc, char *argv[]) {
                 conf.dry_run = true;
             } else if (arg == "--dump-kernel") {
                 conf.dump_kernel = true;
+            } else if (arg == "--backend") {
+                conf.backend = to_lower_ascii(require_value(i, arg));
+                if (conf.backend != "auto" && conf.backend != "cuda" && conf.backend != "metal")
+                    throw CliUsageError("--backend must be 'cuda', 'metal', or 'auto' (got '" +
+                                        conf.backend + "')");
+            } else if (arg == "--device-info") {
+                conf.device_info = true;
             } else if (arg == "--") {
                 for (int j = i + 1; j < argc; j++)
                     positional.emplace_back(argv[j]);
@@ -735,6 +756,18 @@ int main(int argc, char *argv[]) {
             } else {
                 positional.push_back(arg);
             }
+        }
+
+        if (conf.device_info) {
+            const std::string want =
+                conf.backend == "auto" ? platform_default_gpu_backend() : conf.backend;
+            if (want != compiled_gpu_backend())
+                throw CliUsageError(std::string("this binary was built with the ") +
+                                    compiled_gpu_backend() + " backend (requested " + want + ")");
+            for (const auto &di : list_gpu_devices())
+                printf("GPU #%d    : %s [%s] (%s)\n", di.ordinal, di.name.c_str(),
+                       di.backend.c_str(), di.detail.c_str());
+            return 0;
         }
 
         if (conf.pattern_file.empty()) {

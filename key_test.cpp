@@ -23,7 +23,7 @@ const char *cuGetErrorName_wrapper(CUresult err) {
     return msg;
 }
 
-std::vector<GpuDeviceInfo> list_cuda_devices() {
+std::vector<GpuDeviceInfo> list_gpu_devices() {
     CU_CALL(cuInit, 0);
     int count = 0;
     CU_CALL(cuDeviceGetCount, &count);
@@ -34,15 +34,28 @@ std::vector<GpuDeviceInfo> list_cuda_devices() {
         CU_CALL(cuDeviceGet, &dev, i);
         char name_buf[256] = {};
         CU_CALL(cuDeviceGetName, name_buf, sizeof(name_buf), dev);
+        int major = 0, minor = 0, sm_count = 0;
+        CU_CALL(cuDeviceGetAttribute, &major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, dev);
+        CU_CALL(cuDeviceGetAttribute, &minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, dev);
+        CU_CALL(cuDeviceGetAttribute, &sm_count, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev);
         GpuDeviceInfo info;
         info.ordinal = i;
+        info.backend = compiled_gpu_backend();
         info.name = name_buf;
-        CU_CALL(cuDeviceGetAttribute, &info.major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, dev);
-        CU_CALL(cuDeviceGetAttribute, &info.minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, dev);
-        CU_CALL(cuDeviceGetAttribute, &info.sm_count, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev);
+        info.detail = "CC " + std::to_string(major) + "." + std::to_string(minor) + ", " +
+                      std::to_string(sm_count) + " SMs";
         devs.push_back(std::move(info));
     }
     return devs;
+}
+
+const char *compiled_gpu_backend() { return "cuda"; }
+
+std::unique_ptr<GpuDeviceRunner> create_gpu_runner(int device_ordinal,
+                                                   u32 time_offset,
+                                                   u32 thread_per_block,
+                                                   const CompiledPattern &pattern) {
+    return std::make_unique<CudaDeviceRunner>(device_ordinal, time_offset, thread_per_block, pattern);
 }
 
 CudaDeviceRunner::CudaDeviceRunner(int device_ordinal,
@@ -65,10 +78,13 @@ CudaDeviceRunner::CudaDeviceRunner(int device_ordinal,
         char name_buf[256] = {};
         CU_CALL(cuDeviceGetName, name_buf, sizeof(name_buf), cu_device_);
         info_.ordinal = device_ordinal;
+        info_.backend = compiled_gpu_backend();
         info_.name = name_buf;
-        CU_CALL(cuDeviceGetAttribute, &info_.major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, cu_device_);
-        CU_CALL(cuDeviceGetAttribute, &info_.minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, cu_device_);
-        CU_CALL(cuDeviceGetAttribute, &info_.sm_count, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, cu_device_);
+        CU_CALL(cuDeviceGetAttribute, &cc_major_, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, cu_device_);
+        CU_CALL(cuDeviceGetAttribute, &cc_minor_, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, cu_device_);
+        CU_CALL(cuDeviceGetAttribute, &sm_count_, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, cu_device_);
+        info_.detail = "CC " + std::to_string(cc_major_) + "." + std::to_string(cc_minor_) + ", " +
+                       std::to_string(sm_count_) + " SMs";
 
         CU_CALL(cuDevicePrimaryCtxRetain, &cu_context_, cu_device_);
         bind_ctx();
@@ -77,7 +93,7 @@ CudaDeviceRunner::CudaDeviceRunner(int device_ordinal,
         // Saturate all SMs (e.g., 68 SMs on RTX 3080 -> 1088 blocks, 170 SMs on RTX 5090 -> 2720 blocks).
         uint64_t per_block = static_cast<uint64_t>(thread_per_block_) * 2ULL;
         uint64_t max_needed_blocks = (static_cast<uint64_t>(time_offset_) + per_block - 1ULL) / per_block;
-        uint64_t target_blocks = static_cast<uint64_t>(std::max(info_.sm_count, 1)) * 16ULL;
+        uint64_t target_blocks = static_cast<uint64_t>(std::max(sm_count_, 1)) * 16ULL;
         grid_blocks_ = static_cast<u32>(std::max<uint64_t>(1ULL, std::min(max_needed_blocks, target_blocks)));
 
         // Allocate tiny per-slot async resources (only 260 bytes VRAM per slot — 0 bytes for h[0..4]!)
@@ -145,7 +161,7 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
     // 1) Native SASS CUBIN for exact GPU (sm_86 for RTX 3080, sm_89 for 4090, sm_120 for 5090, etc.)
     // 2) Native PTX (compute_XX)
     // 3) Forward-compatible fallback PTX targets if running an older CUDA Toolkit on a newer GPU
-    const int dev_cc = info_.major * 10 + info_.minor;
+    const int dev_cc = cc_major_ * 10 + cc_minor_;
     struct Target {
         std::string flag;
         bool is_cubin;
@@ -222,7 +238,9 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
             throw std::runtime_error(std::string("cuModuleGetFunction failed: ") +
                                      cuGetErrorName_wrapper(fn_res));
         }
-        compiled_arch_ = cand.flag.substr(6); // strip "-arch="
+        const std::string arch = cand.flag.substr(6); // strip "-arch="
+        info_.detail = "CC " + std::to_string(cc_major_) + "." + std::to_string(cc_minor_) + ", " +
+                       std::to_string(sm_count_) + " SMs, target " + arch;
         return ck;
     }
 

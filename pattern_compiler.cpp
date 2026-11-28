@@ -11,6 +11,22 @@
 #include <sstream>
 #include <stdexcept>
 
+const char *gpu_backend_name(GpuBackendKind backend) {
+    return backend == GpuBackendKind::Metal ? "metal" : "cuda";
+}
+
+GpuBackendKind gpu_backend_from_name(const std::string &name) {
+    std::string lo;
+    lo.reserve(name.size());
+    for (char c : name)
+        lo.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    if (lo == "cuda")
+        return GpuBackendKind::Cuda;
+    if (lo == "metal")
+        return GpuBackendKind::Metal;
+    throw std::runtime_error("unknown GPU backend '" + name + "' (expected cuda or metal)");
+}
+
 namespace {
 
 struct Atom {
@@ -847,6 +863,102 @@ Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet) {
     return job;
 }
 
+// True when every clause carries a non-trivial last-word guard, enabling the SHA-1
+// Round-75 Early-Exit (warp __all_sync / MSL simd_all pruning).
+static bool all_clauses_have_h4_guard(const std::vector<ClauseCode> &codes) {
+    if (codes.empty())
+        return false;
+    for (const auto &cc : codes) {
+        if (cc.h4_pred == "true")
+            return false;
+    }
+    return true;
+}
+
+// Emits check_h4/check_full in the requested dialect from the shared SWAR clause predicates.
+static std::string emit_match_functions(const std::vector<ClauseCode> &clause_codes,
+                                        bool sha256, GpuBackendKind backend) {
+    const std::string qual = (backend == GpuBackendKind::Metal) ? "static inline"
+                                                               : "__device__ __forceinline__";
+    std::ostringstream ss;
+    if (sha256) {
+        // v6 SHA-256: emit one 8-word predicate. SHA-256 has no SHA-1 Round-75 shortcut,
+        // so every clause is evaluated after all 64 rounds.
+        ss << qual << " bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4, u32 h5, u32 h6, u32 h7) {\n";
+        ss << "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4; (void)h5; (void)h6; (void)h7;\n";
+        for (const auto &cc : clause_codes)
+            ss << "    if ((" << cc.h4_pred << ") && (" << cc.rest_pred << ")) return true;\n";
+        ss << "    return false;\n";
+        ss << "}\n";
+        return ss.str();
+    }
+
+    // v4 SHA-1: emit check_h4(u32 h4) and check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4).
+    // Grouping by identical last-word guard automatically factors common guards
+    // (e.g. multiple patterns ending in y{4}).
+    std::vector<std::string> h4_order;
+    std::map<std::string, std::vector<std::string>> grouped_by_h4;
+    const bool all_have_h4 = all_clauses_have_h4_guard(clause_codes);
+
+    for (const auto &cc : clause_codes) {
+        if (grouped_by_h4.find(cc.h4_pred) == grouped_by_h4.end())
+            h4_order.push_back(cc.h4_pred);
+        grouped_by_h4[cc.h4_pred].push_back(cc.rest_pred);
+    }
+
+    ss << qual << " bool check_h4(u32 h4) {\n";
+    if (!all_have_h4) {
+        ss << "    (void)h4;\n    return true;\n";
+    } else {
+        // Check if multiple distinct h4_preds share a common cheap suffix sub-guard
+        // (such as last 4 nibbles equal: ((h4 ^ (h4 >> 4)) & 0x00000FFFu) == 0u).
+        for (const auto &h4p : h4_order) {
+            ss << "    if (" << h4p << ") return true;\n";
+        }
+        ss << "    return false;\n";
+    }
+    ss << "}\n\n";
+
+    ss << qual << " bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4) {\n";
+    ss << "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4;\n";
+    for (const auto &h4p : h4_order) {
+        const auto &rests = grouped_by_h4[h4p];
+        bool has_unconditional = false;
+        for (const auto &r : rests)
+            if (r == "true") has_unconditional = true;
+
+        if (h4p == "true") {
+            if (has_unconditional) {
+                ss << "    return true;\n";
+            } else {
+                for (const auto &r : rests)
+                    ss << "    if (" << r << ") return true;\n";
+            }
+        } else {
+            ss << "    if (" << h4p << ") {\n";
+            if (has_unconditional) {
+                ss << "        return true;\n";
+            } else {
+                for (const auto &r : rests)
+                    ss << "        if (" << r << ") return true;\n";
+            }
+            ss << "    }\n";
+        }
+    }
+    ss << "    return false;\n";
+    ss << "}\n";
+    return ss.str();
+}
+
+std::string generate_match_functions(GpuBackendKind backend, const CompiledPattern &compiled) {
+    const int n_words = compiled.sha256 ? 8 : 5;
+    std::vector<ClauseCode> clause_codes;
+    clause_codes.reserve(compiled.clauses.size());
+    for (const auto &cl : compiled.clauses)
+        clause_codes.push_back(emit_clause_swar(cl, n_words));
+    return emit_match_functions(clause_codes, compiled.sha256, backend);
+}
+
 CompiledPattern compile_pattern_spec(const std::string &input, const PatternCompileOptions &opts) {
     if (input.empty())
         throw std::runtime_error("empty pattern");
@@ -966,88 +1078,16 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
         }
     }
 
-    // Compile all clauses into SWAR predicates.
+    // Compile all clauses into SWAR predicates. The CUDA-dialect copy is cached in the
+    // CompiledPattern for backwards compatibility; generate_match_functions() re-emits the
+    // same predicates for whichever backend is active.
     std::vector<ClauseCode> clause_codes;
     clause_codes.reserve(result.clauses.size());
     for (const auto &cl : result.clauses)
         clause_codes.push_back(emit_clause_swar(cl, n_words));
 
-    if (opts.sha256) {
-        // v6 SHA-256: emit one 8-word predicate. SHA-256 has no SHA-1 Round-75 shortcut,
-        // so every clause is evaluated after all 64 rounds.
-        std::ostringstream ss;
-        ss << "__device__ __forceinline__ bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4, u32 h5, u32 h6, u32 h7) {\n";
-        ss << "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4; (void)h5; (void)h6; (void)h7;\n";
-        for (const auto &cc : clause_codes)
-            ss << "    if ((" << cc.h4_pred << ") && (" << cc.rest_pred << ")) return true;\n";
-        ss << "    return false;\n";
-        ss << "}\n";
-
-        result.cuda_match_functions = ss.str();
-        result.can_early_exit_r75 = false;
-    } else {
-        // v4 SHA-1: emit check_h4(u32 h4) and check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4).
-        // Grouping by identical last-word guard automatically factors common guards
-        // (e.g. multiple patterns ending in y{4}).
-        std::vector<std::string> h4_order;
-        std::map<std::string, std::vector<std::string>> grouped_by_h4;
-        bool all_have_h4 = !result.clauses.empty();
-
-        for (const auto &cc : clause_codes) {
-            if (cc.h4_pred == "true")
-                all_have_h4 = false;
-            if (grouped_by_h4.find(cc.h4_pred) == grouped_by_h4.end())
-                h4_order.push_back(cc.h4_pred);
-            grouped_by_h4[cc.h4_pred].push_back(cc.rest_pred);
-        }
-
-        result.can_early_exit_r75 = all_have_h4;
-
-        std::ostringstream ss;
-        ss << "__device__ __forceinline__ bool check_h4(u32 h4) {\n";
-        if (!all_have_h4) {
-            ss << "    (void)h4;\n    return true;\n";
-        } else {
-            // Check if multiple distinct h4_preds share a common cheap suffix sub-guard
-            // (such as last 4 nibbles equal: ((h4 ^ (h4 >> 4)) & 0x00000FFFu) == 0u).
-            for (const auto &h4p : h4_order) {
-                ss << "    if (" << h4p << ") return true;\n";
-            }
-            ss << "    return false;\n";
-        }
-        ss << "}\n\n";
-
-        ss << "__device__ __forceinline__ bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4) {\n";
-        ss << "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4;\n";
-        for (const auto &h4p : h4_order) {
-            const auto &rests = grouped_by_h4[h4p];
-            bool has_unconditional = false;
-            for (const auto &r : rests)
-                if (r == "true") has_unconditional = true;
-
-            if (h4p == "true") {
-                if (has_unconditional) {
-                    ss << "    return true;\n";
-                } else {
-                    for (const auto &r : rests)
-                        ss << "    if (" << r << ") return true;\n";
-                }
-            } else {
-                ss << "    if (" << h4p << ") {\n";
-                if (has_unconditional) {
-                    ss << "        return true;\n";
-                } else {
-                    for (const auto &r : rests)
-                        ss << "        if (" << r << ") return true;\n";
-                }
-                ss << "    }\n";
-            }
-        }
-        ss << "    return false;\n";
-        ss << "}\n";
-
-        result.cuda_match_functions = ss.str();
-    }
+    result.cuda_match_functions = emit_match_functions(clause_codes, opts.sha256, GpuBackendKind::Cuda);
+    result.can_early_exit_r75 = !opts.sha256 && all_clauses_have_h4_guard(clause_codes);
 
     // Estimate overall hit probability using log1p/expm1 so patterns >= 53 bits (down to 2^-160/2^-256)
     // never suffer IEEE-754 catastrophic cancellation to 0.0.
@@ -1131,9 +1171,82 @@ std::string load_pattern_file(const std::string &path) {
 // blocks; `n_blocks` selects how many are compressed at run time, so the emitted source is
 // the same for n_chunk 1 and 2. Creation-time bytes 6..9 are zero in W1/W2 of block 0 and
 // each candidate creation time is ORed in (W1 |= ts >> 16, W2 |= ts << 16).
-static std::string generate_sha256_cuda_kernel(const CompiledPattern &compiled) {
+//
+// Both dialects share the exact round/schedule body; only the primitives (rotate vs
+// __funnelshift/ptx), address-space qualifiers and atomics differ. The 1-way structure
+// matches the proven CUDA SHA-256 kernel (temporal-hash workloads do not benefit from 2-way
+// ILP here), and tests/test_all.cpp executes both dialects against libgcrypt ground truth.
+static std::string generate_sha256_fused_kernel(GpuBackendKind backend,
+                                                const CompiledPattern &compiled) {
+    const bool metal = backend == GpuBackendKind::Metal;
     std::ostringstream ss;
-    ss << R"CUDA(
+    if (metal) {
+        ss << R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+typedef unsigned int u32;
+typedef ulong u64;
+
+static inline u32 rotr32(u32 x, u32 n) {
+    return rotate(x, 32u - n);
+}
+
+constant constexpr u32 MAX_MATCHES = 64u;
+
+constant constexpr u32 SHA256_IV0 = 0x6A09E667u;
+constant constexpr u32 SHA256_IV1 = 0xBB67AE85u;
+constant constexpr u32 SHA256_IV2 = 0x3C6EF372u;
+constant constexpr u32 SHA256_IV3 = 0xA54FF53Au;
+constant constexpr u32 SHA256_IV4 = 0x510E527Fu;
+constant constexpr u32 SHA256_IV5 = 0x9B05688Cu;
+constant constexpr u32 SHA256_IV6 = 0x1F83D9ABu;
+constant constexpr u32 SHA256_IV7 = 0x5BE0CD19u;
+
+struct MatchBuffer {
+    atomic_uint count;
+    uint offsets[MAX_MATCHES];
+};
+
+// Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
+struct KernelJobArgs {
+    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
+    u32 w[2][16];   // big-endian words of each padded 64-byte message block
+};
+
+// Host-side DispatchParams: base_time + window size (buffer 1).
+struct DispatchParams {
+    u32 base_time;
+    u32 total_offsets;
+};
+)MSL";
+        ss << R"MSL(
+static inline u32 sha256_ch(u32 x, u32 y, u32 z) {
+    return z ^ (x & (y ^ z));
+}
+
+static inline u32 sha256_maj(u32 x, u32 y, u32 z) {
+    return (x & y) | (z & (x | y));
+}
+
+static inline u32 sha256_big_sigma0(u32 x) {
+    return rotr32(x, 2) ^ rotr32(x, 13) ^ rotr32(x, 22);
+}
+
+static inline u32 sha256_big_sigma1(u32 x) {
+    return rotr32(x, 6) ^ rotr32(x, 11) ^ rotr32(x, 25);
+}
+
+static inline u32 sha256_small_sigma0(u32 x) {
+    return rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3);
+}
+
+static inline u32 sha256_small_sigma1(u32 x) {
+    return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
+}
+)MSL";
+    } else {
+        ss << R"CUDA(
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
@@ -1186,11 +1299,16 @@ __device__ __forceinline__ u32 sha256_small_sigma0(u32 x) {
 __device__ __forceinline__ u32 sha256_small_sigma1(u32 x) {
     return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
 }
+)CUDA";
+    }
 
+    ss << R"K(
 // Compresses one 64-byte block (w[0..15], destroyed by the schedule expansion) into the
 // chaining state st[0..7]: st += working, exactly as SHA-256's feed-forward prescribes, so
 // consecutive calls chain across blocks.
-__device__ __forceinline__ void sha256_compress(u32 (&st)[8], u32 (&w)[16]) {
+)K";
+    ss << (metal ? "static inline" : "__device__ __forceinline__") << " void sha256_compress(u32 (&st)[8], u32 (&w)[16]) {\n";
+    ss << R"K(
     constexpr u32 SHA256_K[64] = {
         0x428A2F98u, 0x71374491u, 0xB5C0FBCFu, 0xE9B5DBA5u,
         0x3956C25Bu, 0x59F111F1u, 0x923F82A4u, 0xAB1C5ED5u,
@@ -1232,7 +1350,19 @@ __device__ __forceinline__ void sha256_compress(u32 (&st)[8], u32 (&w)[16]) {
     st[0] += a; st[1] += b; st[2] += c; st[3] += d;
     st[4] += e; st[5] += f; st[6] += g; st[7] += h;
 }
+)K";
 
+    if (metal) {
+        ss << R"MSL(
+static inline void record_match(device MatchBuffer *out, u32 offset) {
+    uint slot = atomic_fetch_add_explicit(&out->count, 1u, memory_order_relaxed);
+    if (slot < MAX_MATCHES) {
+        out->offsets[slot] = offset;
+    }
+}
+)MSL";
+    } else {
+        ss << R"CUDA(
 __device__ __forceinline__ void record_match(MatchBuffer *out, u32 offset) {
     u32 slot = atomicAdd(&out->count, 1u);
     if (slot < MAX_MATCHES) {
@@ -1240,17 +1370,35 @@ __device__ __forceinline__ void record_match(MatchBuffer *out, u32 offset) {
     }
 }
 )CUDA";
+    }
 
-    // SWAR pattern predicates: __device__ __forceinline__ bool check_full(u32 h0 .. u32 h7)
-    ss << compiled.cuda_match_functions << "\n";
+    // SWAR pattern predicates in the requested dialect.
+    ss << generate_match_functions(backend, compiled) << "\n";
 
-    ss << R"CUDA(
+    if (metal) {
+        ss << R"MSL(
+kernel void sha256_vanity_fused(constant const KernelJobArgs &job [[buffer(0)]],
+                                constant const DispatchParams &params [[buffer(1)]],
+                                device MatchBuffer *out [[buffer(2)]],
+                                uint gid [[thread_position_in_grid]],
+                                uint gstride [[threads_per_grid]]) {
+    const u32 base_time = params.base_time;
+    const u32 total_offsets = params.total_offsets;
+    const u64 tid = (u64)gid;
+    const u64 stride = (u64)gstride;
+)MSL";
+    } else {
+        ss << R"CUDA(
 extern "C" __global__
 void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets, MatchBuffer *out) {
     // 64-bit thread index / grid stride so a huge grid (up to UINT32_MAX blocks) cannot
     // overflow the addressable offset range or the final offset.
     const u64 tid = (u64)blockIdx.x * (u64)blockDim.x + (u64)threadIdx.x;
     const u64 stride = (u64)gridDim.x * (u64)blockDim.x;
+)CUDA";
+    }
+
+    ss << R"K(
     const u64 total64 = (u64)total_offsets;
 
     for (u64 off64 = tid; off64 < total64; off64 += stride) {
@@ -1281,27 +1429,92 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
         }
     }
 }
-)CUDA";
+)K";
 
     return ss.str();
 }
 
-std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled) {
+std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
+                                  const CompiledPattern &compiled) {
     if (compiled.sha256) {
         // The SHA-256 kernel compresses `job.n_blocks` (1 or 2) blocks at run time, so the
         // emitted source is identical for n_chunk 1 and 2: either value is a safe cache key.
         if (n_chunk < 1 || n_chunk > 2)
             throw std::runtime_error("SHA-256 (v6/v5) patterns require n_chunk 1 or 2");
-        return generate_sha256_cuda_kernel(compiled);
+        return generate_sha256_fused_kernel(backend, compiled);
     }
 
     if (n_chunk < 1 || n_chunk > 11)
-        throw std::runtime_error("invalid n_chunk for CUDA kernel generation");
+        throw std::runtime_error("invalid n_chunk for fused kernel generation");
 
+    const bool metal = backend == GpuBackendKind::Metal;
+    // 64-bit literal suffix: MSL has no `unsigned long long` (`ulong` is the 64-bit type).
+    const std::string U = metal ? "UL" : "ULL";
     const uint32_t n_extra = n_chunk - 1;
     std::ostringstream ss;
 
-    ss << R"CUDA(
+    if (metal) {
+        ss << R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+typedef unsigned int u32;
+typedef ulong u64;
+
+static inline u32 rotl32(u32 x, u32 n) {
+    return rotate(x, n);
+}
+
+// MSL has no LOP3 intrinsic; these boolean forms fold to the same 3-input logic.
+static inline u32 lop3_ch(u32 b, u32 c, u32 d) {
+    return d ^ (b & (c ^ d));
+}
+
+static inline u32 lop3_xor3(u32 a, u32 b, u32 c) {
+    return a ^ b ^ c;
+}
+
+static inline u32 lop3_maj(u32 b, u32 c, u32 d) {
+    return (b & c) | (b & d) | (c & d);
+}
+
+// SIMD-group-wide convergence primitive used by the Round-75 Early-Exit.
+static inline bool warp_all(bool cond) {
+    return simd_all(cond);
+}
+
+constant constexpr u32 SHA1_K0 = 0x5A827999u;
+constant constexpr u32 SHA1_K1 = 0x6ED9EBA1u;
+constant constexpr u32 SHA1_K2 = 0x8F1BBCDCu;
+constant constexpr u32 SHA1_K3 = 0xCA62C1D6u;
+constant constexpr u32 SHA1_IV0 = 0x67452301u;
+constant constexpr u32 SHA1_IV1 = 0xEFCDAB89u;
+constant constexpr u32 SHA1_IV2 = 0x98BADCFEu;
+constant constexpr u32 SHA1_IV3 = 0x10325476u;
+constant constexpr u32 SHA1_IV4 = 0xC3D2E1F0u;
+constant constexpr u32 MAX_MATCHES = 64u;
+
+struct MatchBuffer {
+    atomic_uint count;
+    uint offsets[MAX_MATCHES];
+};
+
+struct Chunk0Args {
+    u32 a1, b1, c1, d1, e1;
+    u32 wk_2_15[14];
+    u32 wbase_16_40[25];
+};
+
+struct ExtraChunkArgs {
+    u32 wk[80];
+};
+
+// Must stay layout-identical to the `c0 + extra[]` prefix of Sha1KeyPrecomp.
+struct KernelJobArgs {
+    Chunk0Args c0;
+)MSL";
+    } else {
+        ss << R"CUDA(
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
@@ -1329,6 +1542,11 @@ __device__ __forceinline__ u32 lop3_maj(u32 b, u32 c, u32 d) {
     return r;
 }
 #endif
+
+// Warp/SIMD-group-wide convergence primitive used by the Round-75 Early-Exit.
+__device__ __forceinline__ bool warp_all(bool cond) {
+    return __all_sync(0xffffffffu, cond);
+}
 
 static constexpr u32 SHA1_K0 = 0x5A827999u;
 static constexpr u32 SHA1_K1 = 0x6ED9EBA1u;
@@ -1359,14 +1577,19 @@ struct ExtraChunkArgs {
 struct KernelJobArgs {
     Chunk0Args c0;
 )CUDA";
+    }
 
     if (n_extra > 0) {
         ss << "    ExtraChunkArgs extra[" << n_extra << "];\n";
     }
     ss << "};\n\n";
+    if (metal) {
+        // Host-side DispatchParams: base_time + window size (buffer 1).
+        ss << "struct DispatchParams {\n    u32 base_time;\n    u32 total_offsets;\n};\n\n";
+    }
 
-    // Emit SWAR pattern matching functions
-    ss << compiled.cuda_match_functions << "\n";
+    // Emit SWAR pattern matching functions in the requested dialect
+    ss << generate_match_functions(backend, compiled) << "\n";
 
     // Helper macros for dual-lane (2-way ILP) SHA-1 rounds
     ss << R"CUDA(
@@ -1396,7 +1619,29 @@ struct KernelJobArgs {
 } while(0)
 
 #define EXPAND_W(w, i) (w[(i)&15] = rotl32(lop3_xor3(w[((i)-3)&15], w[((i)-8)&15], w[((i)-14)&15] ^ w[(i)&15]), 1))
+)CUDA";
 
+    if (metal) {
+        ss << R"MSL(
+static inline void record_match(device MatchBuffer *out, u32 offset) {
+    uint slot = atomic_fetch_add_explicit(&out->count, 1u, memory_order_relaxed);
+    if (slot < MAX_MATCHES) {
+        out->offsets[slot] = offset;
+    }
+}
+
+kernel void sha1_vanity_fused(constant const KernelJobArgs &job [[buffer(0)]],
+                              constant const DispatchParams &params [[buffer(1)]],
+                              device MatchBuffer *out [[buffer(2)]],
+                              uint gid [[thread_position_in_grid]],
+                              uint gstride [[threads_per_grid]]) {
+    const u32 base_time = params.base_time;
+    const u32 total_offsets = params.total_offsets;
+    const u32 tid = gid;
+    const u32 stride = gstride;
+)MSL";
+    } else {
+        ss << R"CUDA(
 __device__ __forceinline__ void record_match(MatchBuffer *out, u32 offset) {
     u32 slot = atomicAdd(&out->count, 1u);
     if (slot < MAX_MATCHES) {
@@ -1408,18 +1653,21 @@ extern "C" __global__
 void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets, MatchBuffer *out) {
     const u32 tid = blockIdx.x * blockDim.x + threadIdx.x;
     const u32 stride = gridDim.x * blockDim.x;
+)CUDA";
+    }
 
+    ss << R"K(
     // 2-way ILP grid-stride loop: each iteration evaluates two independent timestamps (offA, offB)
     // simultaneously to hide ALU dependency latency on Ampere (sm_86) and saturate unified INT32
     // pipelines on Blackwell (sm_120).
     // Use 64-bit outer loop counters so total_offsets up to UINT32_MAX never overflows loop_end or step.
-    // Round loop_end up to a multiple of 64 (32 lanes * 2 ILP) so all 32 lanes of every warp stay
-    // converged on the final iteration (required for warp-wide __all_sync(0xFFFFFFFFu, ...) on Volta+ ITS).
+    // Round loop_end up to a multiple of 64 (32 lanes * 2 ILP) so all 32 lanes of every warp/SIMD
+    // group stay converged on the final iteration (required for warp-wide __all_sync / simd_all).
     const u64 total64  = (u64)total_offsets;
-    const u64 loop_end = (total64 + 63ULL) & ~63ULL;
-    const u64 step     = (u64)stride * 2ULL;
-    for (u64 offA64 = (u64)tid * 2ULL; offA64 < loop_end; offA64 += step) {
-        const u64 offB64 = offA64 + 1ULL;
+    const u64 loop_end = (total64 + 63)K" << U << R"K() & ~63)K" << U << R"K(;
+    const u64 step     = (u64)stride * 2)K" << U << R"K(;
+    for (u64 offA64 = (u64)tid * 2)K" << U << R"K(; offA64 < loop_end; offA64 += step) {
+        const u64 offB64 = offA64 + 1)K" << U << R"K(;
         const bool hasA = (offA64 < total64);
         const bool hasB = (offB64 < total64);
         const u32 offA = (u32)offA64;
@@ -1489,7 +1737,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
             u32 wiB = EXPAND_W(wB, i);
             RND2_2(wiA + SHA1_K2, wiB + SHA1_K2);
         }
-)CUDA";
+)K";
 
     if (n_extra == 0) {
         // Single-chunk algorithm (Ed25519!): apply Round-75 Early-Exit directly inside Chunk 0!
@@ -1508,7 +1756,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         const u32 h4B_early = rotl32(aB, 30) + SHA1_IV4;
         const bool passA = hasA && check_h4(h4A_early);
         const bool passB = hasB && check_h4(h4B_early);
-        if (__all_sync(0xffffffffu, !(passA || passB)))
+        if (warp_all(!(passA || passB)))
             continue;
 
         // Only warps with an h4 candidate finish Rounds 76..79!
@@ -1572,7 +1820,8 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         }
         // Final chunk (extra[n_extra - 1]) with optional Round-75 Early-Exit!
         ss << "        {\n";
-        ss << "            const ExtraChunkArgs &last = job.extra[" << (n_extra - 1) << "];\n";
+        ss << "            " << (metal ? "const constant ExtraChunkArgs" : "const ExtraChunkArgs")
+           << " &last = job.extra[" << (n_extra - 1) << "];\n";
         ss << R"CUDA(
             aA = h0A; bA = h1A; cA = h2A; dA = h3A; eA = h4A;
             aB = h0B; bB = h1B; cB = h2B; dB = h3B; eB = h4B;
@@ -1592,7 +1841,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
             const u32 h4B_early = rotl32(aB, 30) + h4B;
             const bool passA = hasA && check_h4(h4A_early);
             const bool passB = hasB && check_h4(h4B_early);
-            if (__all_sync(0xffffffffu, !(passA || passB)))
+            if (warp_all(!(passA || passB)))
                 continue;
 
             #pragma unroll
@@ -1617,4 +1866,8 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 
     ss << "    }\n}\n";
     return ss.str();
+}
+
+std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled) {
+    return generate_fused_kernel(GpuBackendKind::Cuda, n_chunk, compiled);
 }

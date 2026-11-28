@@ -4,7 +4,7 @@
   <img src="docs/assets/openpgp-vanity-keys.svg" alt="OpenPGP Vanity Keys with an illustrated fingerprint" width="720">
 </p>
 
-Generate OpenPGP v4, LibrePGP v5, or OpenPGP v6 keys with fingerprints that match a pattern, such as `deadbeef` or eight identical hex digits. The search tests possible creation timestamps on an NVIDIA GPU.
+Generate OpenPGP v4, LibrePGP v5, or OpenPGP v6 keys with fingerprints that match a pattern, such as `deadbeef` or eight identical hex digits. The search tests possible creation timestamps on an NVIDIA GPU (CUDA) or an Apple GPU (Metal).
 
 [Quick start](#quick-start) · [Usage](#usage) · [Pattern syntax](#pattern-dsl) · [Import keys](#importing--merging-keys) · [Algorithm costs](docs/algorithm-costs.md)
 
@@ -14,10 +14,10 @@ Forked from [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/
 
 ![The CPU generates a keypair, the GPU searches creation timestamps, and the CPU verifies and saves matches](docs/assets/search-pipeline.svg)
 
-- **GPU search.** The NVRTC-generated kernel hashes and matches fingerprints without writing intermediate digests. It uses SHA-1 for v4 and SHA-256 for v5/v6. The SHA-1 path evaluates two timestamps per thread and uses `LOP3.B32` and funnel shifts.
-- **SHA-1 shortcuts.** The CPU precomputes timestamp-independent message schedules. For eligible suffix patterns, the GPU checks the last fingerprint word after round 75 and skips the final four rounds for warps with no candidate.
+- **GPU search.** The backend JIT-compiles a fused kernel (NVRTC for CUDA, `newLibraryWithSource:` for Metal at run time — no `.metallib`) that hashes and matches fingerprints without writing intermediate digests. It uses SHA-1 for v4 and SHA-256 for v5/v6. The SHA-1 path evaluates two timestamps per thread and uses `LOP3.B32` + funnel shifts on CUDA, and `rotate()` on Metal.
+- **SHA-1 shortcuts.** The CPU precomputes timestamp-independent message schedules. For eligible suffix patterns, the GPU checks the last fingerprint word after round 75 and skips the final four rounds for warps/SIMD groups with no candidate (`__all_sync` / `simd_all`).
 - **Key choices.** Ed25519 and both forms of Curve25519 use built-in fixed-base multiplication. Ed448, Cv448, RSA, NIST, Brainpool, and SECP-256K1 use libgcrypt. The [algorithm cost table](docs/algorithm-costs.md) separates CPU key generation from GPU work per timestamp.
-- **Multiple GPUs.** Select specific devices with `-d 0,1` or use `-d all`. Each device uses two CUDA streams.
+- **Multiple GPUs.** Select specific devices with `-d 0,1` or use `-d all`. Each device runs a two-slot pipeline (two CUDA streams, or two `MTLCommandQueue`s).
 
 ---
 
@@ -29,8 +29,9 @@ Forked from [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/
 - `libgcrypt` development headers (`pkg-config`)
   - Ubuntu/Debian: `sudo apt install build-essential pkg-config libgcrypt20-dev`
   - Arch Linux: `sudo pacman -S base-devel pkgconf libgcrypt` (CUDA at `/opt/cuda` is auto-detected)
-  - macOS (for `make test`): `brew install libgcrypt pkg-config`
-- NVIDIA CUDA Toolkit (Driver API `libcuda` + `libnvrtc`, CUDA 11.1+ recommended; CUDA 12.8+ for native Blackwell `sm_120`, with automatic PTX fallback on older toolkits)
+  - macOS: `brew install libgcrypt pkg-config`, plus the Xcode Command Line Tools (Metal framework)
+- Linux/NVIDIA: NVIDIA CUDA Toolkit (Driver API `libcuda` + `libnvrtc`, CUDA 11.1+ recommended; CUDA 12.8+ for native Blackwell `sm_120`, with automatic PTX fallback on older toolkits)
+- macOS/Apple Silicon: nothing extra — Metal MSL is JIT-compiled at run time by `MTLDevice`, no `metallib` or Metal Toolchain needed
 
 ### Test without a GPU
 
@@ -38,15 +39,21 @@ Forked from [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/
 make test
 ```
 
-This runs the curve test vectors, OpenPGP packet checks, pattern-matching tests, and the generated CUDA kernel logic on the CPU.
+This runs the curve test vectors, OpenPGP packet checks, pattern-matching tests, and executes the generated CUDA **and** Metal kernel sources on the CPU against libgcrypt ground truth.
 
-### Build the CUDA CLI
+### Build the CLI
 
 ```bash
 make
 ```
 
-Set `CUDA_PATH` when the toolkit is installed outside the detected locations.
+The backend is selected by the OS: native Apple Metal on macOS (`clang++ -fobjc-arc -framework Metal`), CUDA/NVRTC elsewhere. Force one explicitly with `make BACKEND=cuda` or `make BACKEND=metal`, and confirm with `make backend`. Set `CUDA_PATH` when the toolkit is installed outside the detected locations.
+
+```bash
+./gpg-fingerprint-filter-gpu --device-info            # list detected GPUs
+./gpg-fingerprint-filter-gpu --dump-kernel -a ed25519 'x{4}'   # inspect the platform kernel
+./gpg-fingerprint-filter-gpu --dump-kernel --backend cuda -a ed25519-v6 'dead'  # inspect the other dialect
+```
 
 ### Run with Docker (NVIDIA Container Toolkit)
 
@@ -103,14 +110,16 @@ Options:
   -t, --time-offset <DUR>       Max lookback window (seconds or suffix s/m/h/d/y) [default: 15552000 (180d)]
   -n, --count <N>               Number of keys to generate (0 = unlimited) [default: 1]
   -m, --batch-mode [Y/N]        Continue after match (shorthand for -n 0) [default: N]
-  -d, --device <IDS|all>        CUDA device id(s), e.g. '0', '0,1', 'all' [default: 0]
-  -w, --thread-per-block <N>    CUDA threads per block (multiple of 32) [default: 256]
+  -d, --device <IDS|all>        GPU device id(s), e.g. '0', '0,1', 'all' [default: 0]
+  -w, --thread-per-block <N>    Threads per block/threadgroup (multiple of 32) [default: 256]
+      --backend <cuda|metal>    Kernel dialect for --dump-kernel/--dry-run [default: platform]
+      --device-info             List detected GPUs and exit
   -j, --gpg-thread <N>          CPU threads for key generation [default: # of CPUs]
   -f, --pattern-file <FILE>     Load patterns from file (one per line, '#' comments)
       --primary-key <FILE>      Bind cv448 to an ed448 primary or x25519-v6 to an ed25519-v6 primary
       --distinct-vars           Require distinct variable letters (e.g. x != y)
       --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)
-      --dump-kernel             Print generated fused CUDA kernel source and exit
+      --dump-kernel             Print the generated fused kernel source and exit
   -h, --help                    Show this help message
 ```
 
