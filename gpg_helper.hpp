@@ -21,6 +21,14 @@
 #define GCRY_CALL(func, ...) \
     error_wrapper<gcry_error_t>(#func, (func)(__VA_ARGS__), GPG_ERR_NO_ERROR, gcry_strerror)
 
+inline void secure_zero(void *ptr, size_t len) noexcept {
+    if (!ptr || len == 0) return;
+    volatile unsigned char *p = static_cast<volatile unsigned char *>(ptr);
+    while (len--) {
+        *p++ = 0;
+    }
+}
+
 class GPGKey {
 public:
     // Target-primary metadata for v6 x25519 graft runs. Never serialized into the key packet,
@@ -63,6 +71,12 @@ public:
     GPGKey &operator=(const GPGKey &) = delete;
     GPGKey(GPGKey &&) = default;
     GPGKey &operator=(GPGKey &&) = default;
+    ~GPGKey() noexcept {
+        for (auto &param : private_params) {
+            secure_zero(param.data(), param.size());
+        }
+        secure_zero(source_blob_.data(), source_blob_.size());
+    }
 
     std::vector<uint8_t> load_fpr_hash_packet() const;
     std::vector<uint8_t> load_seckey_packet() const;

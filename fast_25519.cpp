@@ -293,6 +293,8 @@ void fill_random_bytes(uint8_t *dst, size_t n) {
         size_t pos = sizeof(buf);
         int urandom_fd = -1;
         ~ThreadRngBuf() {
+            volatile unsigned char *p = reinterpret_cast<volatile unsigned char *>(buf);
+            for (size_t i = 0; i < sizeof(buf); i++) p[i] = 0;
             if (urandom_fd >= 0) ::close(urandom_fd);
         }
         void refill() {
@@ -345,6 +347,10 @@ void fill_random_bytes(uint8_t *dst, size_t n) {
         size_t avail = sizeof(rng.buf) - rng.pos;
         size_t take = (n < avail) ? n : avail;
         std::memcpy(dst, rng.buf + rng.pos, take);
+        {
+            volatile unsigned char *p = reinterpret_cast<volatile unsigned char *>(rng.buf + rng.pos);
+            for (size_t i = 0; i < take; i++) p[i] = 0;
+        }
         rng.pos += take;
         dst += take;
         n -= take;

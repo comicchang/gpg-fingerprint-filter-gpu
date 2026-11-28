@@ -30,8 +30,8 @@ while IFS= read -r -d '' filename; do
     timestamp=$(printf '%s\n' "$pkt_info" | awk -F: '$1 == "pub" || $1 == "sec" { print $6; exit }')
     fingerprint=$(printf '%s\n' "$pkt_info" | awk -F: '$1 == "fpr" { print $10; exit }')
 
-    if [ -z "$timestamp" ] || [ -z "$fingerprint" ]; then
-        echo "Failed to parse timestamp/fingerprint for $filename, skipping" >&2
+    if ! [[ "$timestamp" =~ ^[0-9]+$ ]] || ! [[ "$fingerprint" =~ ^[0-9A-Fa-f]{40,64}$ ]]; then
+        echo "Invalid timestamp/fingerprint for $filename, skipping" >&2
         continue
     fi
 
@@ -42,5 +42,5 @@ while IFS= read -r -d '' filename; do
     fi
 
     echo "Rename $filename -> $new_filename"
-    mv -- "$filename" "$new_filename"
+    mv -n -- "$filename" "$new_filename"
 done < <(find "$WORK_FOLDER" -type f \( -name "*.gpg" -o -name "*.asc" -o -name "*.key" \) -not -name "*-*" -print0)

@@ -27,6 +27,7 @@
 extern "C" {
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 }
@@ -241,17 +242,25 @@ static std::string format_fpr_spaced(const std::string &fpr) {
 }
 
 // Reads a whole binary file (used for the v6 primary transferable secret key).
+static constexpr size_t MAX_PRIMARY_KEY_FILE_BYTES = 16 * 1024 * 1024; // 16 MiB cap
+
 static std::vector<uint8_t> read_binary_file(const std::string &path, const std::string &what) {
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0)
+        throw std::runtime_error("failed to stat " + what + " '" + path + "': " + std::strerror(errno));
+    if (!S_ISREG(st.st_mode))
+        throw std::runtime_error(what + " '" + path + "' is not a regular file");
+    if ((st.st_mode & 0077) != 0) {
+        fprintf(stderr, "[WARN] %s '%s' has loose permissions (%04o); recommend chmod 600\n",
+                what.c_str(), path.c_str(), static_cast<unsigned>(st.st_mode & 0777));
+    }
+    if (st.st_size < 0 || static_cast<size_t>(st.st_size) > MAX_PRIMARY_KEY_FILE_BYTES)
+        throw std::runtime_error(what + " '" + path + "' exceeds 16 MiB size limit");
     std::ifstream in(path, std::ios::binary);
     if (!in)
         throw std::runtime_error("failed to open " + what + " '" + path + "'");
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
-    if (size < 0)
-        throw std::runtime_error("failed to determine size of " + what + " '" + path + "'");
-    in.seekg(0, std::ios::beg);
-    std::vector<uint8_t> data(static_cast<size_t>(size));
-    if (size > 0 && !in.read(reinterpret_cast<char *>(data.data()), size))
+    std::vector<uint8_t> data(static_cast<size_t>(st.st_size));
+    if (st.st_size > 0 && !in.read(reinterpret_cast<char *>(data.data()), st.st_size))
         throw std::runtime_error("failed to read " + what + " '" + path + "'");
     return data;
 }
@@ -329,10 +338,14 @@ static bool save_matched_key(const Config &conf,
     std::string fpr_hex = key.fingerprint_hex();
     // export_secret_key() reproduces the v4 packet + legacy NONAME UID byte-for-byte and emits
     // a complete v6 certificate; with a primary, the subkey is bound into that certificate.
-    const std::vector<uint8_t> packet = primary ? key.export_certificate_with_subkey(*primary)
-                                                : key.export_secret_key();
+    std::vector<uint8_t> packet = primary ? key.export_certificate_with_subkey(*primary)
+                                          : key.export_secret_key();
+    struct PacketScrubber {
+        std::vector<uint8_t> &buf;
+        ~PacketScrubber() noexcept { secure_zero(buf.data(), buf.size()); }
+    } scrub_packet{packet};
 
-    // Open exclusively with strict 0600 permissions so existing keys are never overwritten.
+    // Open exclusively with strict 0600 permissions + O_NOFOLLOW|O_CLOEXEC so existing keys are never overwritten.
     fs::path out_path;
     int fd = -1;
     for (uint64_t suffix = 0; suffix < 10000; suffix++) {
@@ -341,7 +354,7 @@ static bool save_matched_key(const Config &conf,
             fname += "." + std::to_string(suffix);
         fname += ".gpg";
         out_path = fs::path(conf.output) / fname;
-        fd = ::open(out_path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+        fd = ::open(out_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd >= 0) break;
         if (errno != EEXIST) {
             throw std::runtime_error("failed to create output file '" + out_path.string() +
@@ -353,6 +366,10 @@ static bool save_matched_key(const Config &conf,
 
     try {
         write_all_fd(fd, packet.data(), packet.size(), out_path.string());
+        if (::fsync(fd) != 0 && errno != EINVAL && errno != EROFS) {
+            throw std::runtime_error("fsync() failed on '" + out_path.string() +
+                                     "': " + std::strerror(errno));
+        }
         if (::close(fd) != 0) {
             int saved = errno;
             fd = -1;
@@ -467,6 +484,13 @@ static int run_search(const Config &conf) {
     if (ec || !fs::is_directory(conf.output)) {
         throw std::runtime_error("failed to create output directory '" + conf.output +
                                  "': " + (ec ? ec.message() : "path exists and is not a directory"));
+    }
+    {
+        struct stat dir_st{};
+        if (::stat(conf.output.c_str(), &dir_st) == 0 && (dir_st.st_mode & 0077) != 0) {
+            fprintf(stderr, "[WARN] output directory '%s' has loose permissions (%04o); recommend chmod 700\n",
+                    conf.output.c_str(), static_cast<unsigned>(dir_st.st_mode & 0777));
+        }
     }
 
     auto all_devs = list_cuda_devices();
@@ -751,6 +775,11 @@ int main(int argc, char *argv[]) {
             }
         }
 
+        // Prevent secret keys from ever being written to core dumps.
+        {
+            struct rlimit rl{0, 0};
+            (void)::setrlimit(RLIMIT_CORE, &rl);
+        }
         return run_search(conf);
     } catch (const CliUsageError &e) {
         std::cerr << "Error: " << e.what() << "\n\n";
