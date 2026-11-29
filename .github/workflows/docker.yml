@@ -58,10 +58,17 @@ jobs:
         run: |
           docker run --rm --entrypoint /bin/sh gpg-fingerprint-filter-gpu:ci-test -c '
             set -e
+            # The host is thin: libgcrypt only, never a GPU driver or JIT compiler.
             ldd /usr/local/bin/gpg-fingerprint-filter-gpu
-            ldd /usr/local/bin/gpg-fingerprint-filter-gpu | grep -q "libnvrtc.so"
             ldd /usr/local/bin/gpg-fingerprint-filter-gpu | grep -q "libgcrypt.so"
-            ! (ldd /usr/local/bin/gpg-fingerprint-filter-gpu | grep -E "libnvrtc|libgcrypt" | grep -q "not found")
+            ! ldd /usr/local/bin/gpg-fingerprint-filter-gpu | grep -Eq "libnvrtc|libcuda|libamdhip64|libvulkan"
+            # The CUDA module is the only place libnvrtc/libcuda may appear. ldd reports cuda as
+            # "not found" without a driver (expected in CI); fail only on a missing nvrtc.
+            ldd /usr/local/bin/backends/libgpg_backend_cuda.so > /tmp/cuda-plugin.ldd 2>&1 || true
+            cat /tmp/cuda-plugin.ldd
+            grep -q "libnvrtc" /tmp/cuda-plugin.ldd
+            grep -q "libcuda.so.1" /tmp/cuda-plugin.ldd
+            ! (grep "libnvrtc" /tmp/cuda-plugin.ldd | grep -q "not found")
           '
 
       - name: Load builder stage for CLI smoke-test

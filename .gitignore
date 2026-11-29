@@ -1,9 +1,35 @@
+# Build artifacts & intermediate objects
 gpg-fingerprint-filter-gpu
+gpg-fingerprint-filter-gpu.exe
 tests/test_all
+tests/test_all.exe
+tests/hip_mock_check
+tests/vulkan_mock_check
+backends/
+build/
+cmake-build-*/
 *.o
 *.d
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.so
+*.dylib
+*.dll
 *.out
+*.ptx
+*.spv
+
+# Generated key material (never commit private keys!)
 *.gpg
 *.pgp
 *.asc
-*.ptx
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/

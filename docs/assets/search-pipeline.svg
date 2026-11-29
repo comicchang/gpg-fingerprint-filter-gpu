@@ -1,3 +1,4 @@
+<!-- 🥚 CPU 捏钥匙，GPU 拨表碰运气，CPU 再验一遍收进 0600 小黑屋 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 184" role="img" aria-labelledby="title description">
   <title id="title">OpenPGP vanity key search pipeline</title>
   <desc id="description">The CPU generates one keypair. The GPU hashes many creation timestamps and returns matching candidates. The CPU verifies each candidate and saves the key.</desc>
@@ -8,9 +9,9 @@
   </defs>
   <rect x="2" y="2" width="956" height="180" rx="16" fill="#0b1528" stroke="#26364e"/>
   <g fill="#121f35" stroke="#324660">
-    <rect x="24" y="32" width="252" height="120" rx="12"/>
-    <rect x="354" y="32" width="252" height="120" rx="12"/>
-    <rect x="684" y="32" width="252" height="120" rx="12"/>
+    <g><title>CPU 负责捏钥匙：无锁 fast25519 或 libgcrypt</title><rect x="24" y="32" width="252" height="120" rx="12"/></g>
+    <g><title>GPU 负责把时间拨回去碰运气：寄存器常驻零全局哈希流量</title><rect x="354" y="32" width="252" height="120" rx="12"/></g>
+    <g><title>中奖时刻：CPU 复验后以 0600 独占落盘，别忘了设强口令！</title><rect x="684" y="32" width="252" height="120" rx="12"/></g>
   </g>
   <g stroke="#5eead4" stroke-width="2" marker-end="url(#arrow)">
     <path d="M292 92h44"/>

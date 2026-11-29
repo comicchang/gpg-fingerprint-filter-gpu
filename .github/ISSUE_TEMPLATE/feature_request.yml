@@ -1,0 +1,16 @@
+name: Feature Request
+description: Propose a new OpenPGP algorithm, pattern macro, or compute backend
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation & Proposal
+      description: Explain what you want to add and which layer it belongs to (key format, pattern DSL, dialect, or runner).
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: How should this be tested in offline CPU tests (`make test`) and with GnuPG?

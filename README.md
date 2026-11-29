@@ -4,7 +4,7 @@
   <img src="docs/assets/openpgp-vanity-keys.svg" alt="OpenPGP Vanity Keys with an illustrated fingerprint" width="720">
 </p>
 
-Generate OpenPGP v4, LibrePGP v5, or OpenPGP v6 keys with fingerprints that match a pattern, such as `deadbeef` or eight identical hex digits. The search tests possible creation timestamps on an NVIDIA GPU (CUDA) or an Apple GPU (Metal).
+Generate OpenPGP v4, LibrePGP v5, or OpenPGP v6 keys with fingerprints that match a pattern, such as `deadbeef` or eight identical hex digits. The search tests possible creation timestamps on an NVIDIA GPU (CUDA), an AMD GPU (ROCm/HIP), an Apple GPU (Metal), any OpenCL 1.2-capable GPU/accelerator (AMD, Intel, NVIDIA, Apple), any Vulkan 1.1 compute device, or a portable multi-threaded CPU — all of them selectable at run time. The host binary stays thin: the `cpu` backend is built in and every GPU backend is a hot-loadable module under `backends/`, so a machine without a GPU driver still runs and simply skips the plugins it cannot load.
 
 [Quick start](#quick-start) · [Usage](#usage) · [Pattern syntax](#pattern-dsl) · [Import keys](#importing--merging-keys) · [Algorithm costs](docs/algorithm-costs.md)
 
@@ -14,10 +14,13 @@ Forked from [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/
 
 ![The CPU generates a keypair, the GPU searches creation timestamps, and the CPU verifies and saves matches](docs/assets/search-pipeline.svg)
 
-- **GPU search.** The backend JIT-compiles a fused kernel (NVRTC for CUDA, `newLibraryWithSource:` for Metal at run time — no `.metallib`) that hashes and matches fingerprints without writing intermediate digests. It uses SHA-1 for v4 and SHA-256 for v5/v6. The SHA-1 path evaluates two timestamps per thread and uses `LOP3.B32` + funnel shifts on CUDA, and `rotate()` on Metal.
-- **SHA-1 shortcuts.** The CPU precomputes timestamp-independent message schedules. For eligible suffix patterns, the GPU checks the last fingerprint word after round 75 and skips the final four rounds for warps/SIMD groups with no candidate (`__all_sync` / `simd_all`).
+- **GPU search.** Each backend JIT-compiles a fused kernel at run time (NVRTC for CUDA, `hiprtc` for HIP, `newLibraryWithSource:` for Metal, `clBuildProgram` for OpenCL 1.2, GLSL 4.50 → SPIR-V via `libshaderc` or the `glslangValidator` CLI for Vulkan — no `.metallib`, `.cl`, `hsaco`, `.spv` or offline compiler) that hashes and matches fingerprints without writing intermediate digests. It uses SHA-1 for v4 and SHA-256 for v5/v6. The SHA-1 path evaluates two timestamps per thread and uses `LOP3.B32` + funnel shifts on CUDA, plain shift/bitwise forms on HIP (clang emits `v_alignbit_b32`/`v_lop3_32`, no PTX), `rotate()` on Metal, and OpenCL's `rotate()` + 2-way ILP with GF(2) schedules. The Vulkan dialect is pure 32-bit GLSL (`layout(local_size_x_id = 0)`, std430 storage buffers, 8-byte push constants, `atomicAdd`) with no GLSL extension dependency at all.
+- **Hot-loadable backends.** `gpu_runner.cpp` scans `$GPG_FILTER_BACKEND_DIR`, `<exe_dir>/backends` and `./backends` for `libgpg_backend_<name>.{dylib,so}` (POSIX) or `gpg_backend_<name>.dll` (Windows), loads them through the `platform_compat` dynamic-loader wrapper (`dlopen(RTLD_NOW | RTLD_LOCAL)` / `LoadLibraryA`) and queries the versioned `gpg_filter_backend_v1()` C symbol. A plugin whose driver is missing (no `libcuda`, `libamdhip64`, `libvulkan`, ...) fails to load *for that backend only* and is reported by `--device-info`; `--backend auto` skips it and falls through. `make STATIC_BACKENDS=1` links the same modules into the binary instead.
+- **Shared runner utilities.** `gpu_runner.hpp/.cpp` own `GpuMatchBuffer`, `PreparedSearchJob` + `prepare_search_job()` (timestamp-underflow guard, v4/v5/v6 tag validation, GF(2) SHA-1 / padded SHA-256 job bytes) and `collect_matched_timestamps()`, so all six backends agree on the host-side contract. The kernel text itself comes from one data-driven `KernelDialect` table in `pattern_compiler.cpp` (CUDA/HIP/Metal/OpenCL/Vulkan), with the job fields reached through per-dialect accessors instead of post-hoc string rewriting.
+- **CPU fallback.** `--backend cpu` runs the same precomputed GF(2) SHA-1 schedule or padded SHA-256 blocks on `std::thread` stripes with the shared SWAR matcher, so the tool works on any machine with no GPU driver at all.
+- **SHA-1 shortcuts.** The CPU precomputes timestamp-independent message schedules. For eligible suffix patterns, the GPU checks the last fingerprint word after round 75 and skips the final four rounds for warps/waves/SIMD groups with no candidate (`__all_sync` on CUDA, `__all()` on HIP, `simd_all` on Metal). The HIP loop bound is rounded up to a multiple of 128 so the ballot is converged on both wave32 (RDNA) and wave64 (CDNA/GCN) hardware. OpenCL 1.2 has no portable warp ballot (`cl_khr_subgroups` is optional) and Vulkan would need a subgroup-ballot extension, so those two dialects always run the full 80 rounds.
 - **Key choices.** Ed25519 and both forms of Curve25519 use built-in fixed-base multiplication. Ed448, Cv448, RSA, NIST, Brainpool, and SECP-256K1 use libgcrypt. The [algorithm cost table](docs/algorithm-costs.md) separates CPU key generation from GPU work per timestamp.
-- **Multiple GPUs.** Select specific devices with `-d 0,1` or use `-d all`. Each device runs a two-slot pipeline (two CUDA streams, or two `MTLCommandQueue`s).
+- **Multiple devices.** Select specific devices with `-d 0,1` or use `-d all`. Each device runs a two-slot pipeline (two CUDA streams, two HIP streams, two `MTLCommandQueue`s, two OpenCL command queues, two Vulkan command buffers/fences, or two CPU worker groups).
 
 ---
 
@@ -25,13 +28,21 @@ Forked from [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/
 
 ### Dependencies
 
-- C++17 compiler (`g++` or `clang++`)
-- `libgcrypt` development headers (`pkg-config`)
+- C++17 compiler (`g++`, `clang++`, or MSVC 2019+)
+- `libgcrypt` development headers (`pkg-config`; vcpkg on Windows)
   - Ubuntu/Debian: `sudo apt install build-essential pkg-config libgcrypt20-dev`
   - Arch Linux: `sudo pacman -S base-devel pkgconf libgcrypt` (CUDA at `/opt/cuda` is auto-detected)
   - macOS: `brew install libgcrypt pkg-config`, plus the Xcode Command Line Tools (Metal framework)
+  - Windows: `vcpkg install libgcrypt:x64-windows` and a CMake configure with
+    `-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows`
+    (the Makefile targets require a POSIX shell, so use CMake + MSVC there; the portable host layer
+    uses the Windows ANSI APIs, so keep the executable and plugin directory on an ASCII path)
 - Linux/NVIDIA: NVIDIA CUDA Toolkit (Driver API `libcuda` + `libnvrtc`, CUDA 11.1+ recommended; CUDA 12.8+ for native Blackwell `sm_120`, with automatic PTX fallback on older toolkits)
-- macOS/Apple Silicon: nothing extra — Metal MSL is JIT-compiled at run time by `MTLDevice`, no `metallib` or Metal Toolchain needed
+- Linux/AMD (optional): ROCm with `libamdhip64` and `libhiprtc` (`/opt/rocm`, or set `ROCM_PATH`/`HIP_PATH`), plus read access to `/dev/kfd` and `/dev/dri`; the kernel is JIT-compiled by `hiprtc`, so no `hipcc`/`--genco` step is needed
+- OpenCL (optional): the macOS OpenCL framework (present by default) or `ocl-icd-opencl-dev` + a vendor ICD on Linux
+- Vulkan (optional): `vulkan-loader` + `vulkan-headers` (or the LunarG SDK, `VULKAN_SDK=...`) plus a compute-capable ICD (Mesa RADV/ANV, NVIDIA, AMDVLK, MoltenVK). `libshaderc` is used in-process when found; otherwise the `glslangValidator` CLI (from `glslang`) compiles the GLSL 4.50 kernels at run time
+- macOS/Apple Silicon: nothing extra — Metal MSL and OpenCL C are JIT-compiled at run time, no `metallib`, `cl` compiler or Metal Toolchain needed
+- CPU backend: always available, zero driver dependencies
 
 ### Test without a GPU
 
@@ -39,7 +50,7 @@ Forked from [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/
 make test
 ```
 
-This runs the curve test vectors, OpenPGP packet checks, pattern-matching tests, and executes the generated CUDA **and** Metal kernel sources on the CPU against libgcrypt ground truth.
+This runs the curve test vectors, OpenPGP packet checks, pattern-matching tests, executes the generated CUDA, Metal, OpenCL, HIP, **and** Vulkan GLSL kernel sources on the CPU against libgcrypt ground truth (compiling the Vulkan shaders to real SPIR-V with `glslangValidator` when it is on `PATH`), drives `CpuDeviceRunner` end-to-end through the dual-slot pipeline, and hot-loads a throwaway `dlopen` backend module to test discovery, ABI rejection and registry reload. The generated-kernel and plugin hot-load harnesses need a POSIX C++ toolchain, so the Windows CI job builds and runs the parser, OpenPGP packet, curve and `CpuDeviceRunner` tests instead. The HIP and Vulkan translation units are additionally compiled and linked with `-Wall -Wextra -Werror` against mock `hip/*.h` and `vulkan/vulkan.h` headers (`tests/mock`, `make hip-mock`, `make vulkan-mock`), so both backends are verified on machines without ROCm or a Vulkan SDK.
 
 ### Build the CLI
 
@@ -47,12 +58,29 @@ This runs the curve test vectors, OpenPGP packet checks, pattern-matching tests,
 make
 ```
 
-The backend is selected by the OS: native Apple Metal on macOS (`clang++ -fobjc-arc -framework Metal`), CUDA/NVRTC elsewhere. Force one explicitly with `make BACKEND=cuda` or `make BACKEND=metal`, and confirm with `make backend`. Set `CUDA_PATH` when the toolkit is installed outside the detected locations.
+`make` builds a **thin host binary** (`gpg-fingerprint-filter-gpu`, linked only against `libgcrypt`, `pthread` and the platform loader — `libdl` on Linux; the Windows CMake build adds the Win32 system libraries) plus one shared module per auto-detected SDK under `backends/` — `libgpg_backend_metal.dylib`, `libgpg_backend_opencl.dylib`, `libgpg_backend_cuda.so`, `libgpg_backend_hip.so`, `libgpg_backend_vulkan.{dylib,so}` on POSIX and `gpg_backend_<name>.dll` on Windows. At run time the host discovers these modules automatically, so `otool -L`/`ldd` on the executable shows no Metal/OpenCL/CUDA/ROCm/Vulkan linkage at all. `make info` prints the detected SDKs and plugin targets, `make help` lists the targets, and `make plugins` builds only the modules. `make` is POSIX-only (Linux/macOS); Windows builds use the CMake target below, which emits the same plugin layout in `<build>/backends`.
+
+Force a build set with `BACKEND=auto|all|cpu|opencl|metal|cuda|hip|vulkan` (e.g. `make BACKEND=vulkan` or `make BACKEND=cpu`), and use `make STATIC_BACKENDS=1` for a single binary that links the modules in instead of loading them. Set `CUDA_PATH` when the toolkit is installed outside the detected locations, `ROCM_PATH` (default `/opt/rocm`) for ROCm, and `VULKAN_SDK` for a non-Homebrew/non-system Vulkan SDK.
+
+Runtime backend probing follows `metal -> cuda -> hip -> opencl -> vulkan -> cpu` on macOS and `cuda -> hip -> metal -> opencl -> vulkan -> cpu` on Linux/Windows; `--backend rocm` is accepted as an alias for `--backend hip` and `--backend vk` for `--backend vulkan`. Plugin search order is `$GPG_FILTER_BACKEND_DIR`, `<exe_dir>/backends`, then `./backends`. Backends are optional by design: a missing driver or an absent module simply yields no devices for that backend, `--backend auto` falls through to the next one, and `--device-info` explains which plugin failed and why.
+
+A CMake build is provided as well (plugin modules land in `<build>/backends`):
 
 ```bash
-./gpg-fingerprint-filter-gpu --device-info            # list detected GPUs
+cmake -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+```bash
+./gpg-fingerprint-filter-gpu --device-info            # every available backend, or --backend metal
+./gpg-fingerprint-filter-gpu --list-algorithms        # algorithm table (also: -a list)
 ./gpg-fingerprint-filter-gpu --dump-kernel -a ed25519 'x{4}'   # inspect the platform kernel
-./gpg-fingerprint-filter-gpu --dump-kernel --backend cuda -a ed25519-v6 'dead'  # inspect the other dialect
+./gpg-fingerprint-filter-gpu --dump-kernel --backend opencl -a ed25519-v6 'dead'  # inspect another dialect
+./gpg-fingerprint-filter-gpu --device-info --backend hip                      # AMD ROCm devices, if any
+./gpg-fingerprint-filter-gpu --dump-kernel --backend hip -a ed25519 'x{4}'    # inspect the HIP dialect
+./gpg-fingerprint-filter-gpu --dump-kernel --backend vulkan -a ed448 'x{4}'   # inspect the GLSL 4.50 dialect (no GPU needed)
+./gpg-fingerprint-filter-gpu --backend=vk -a ed25519 'x{6}' ./out   # --opt=value syntax works too
 ```
 
 ### Run with Docker (NVIDIA Container Toolkit)
@@ -85,6 +113,10 @@ docker build -t gpg-fingerprint-filter-gpu .
 docker build --build-arg CUDA_VERSION=12.4.1 --build-arg CUDA_PKG_VER=12-4 -t gpg-fingerprint-filter-gpu .
 ```
 
+The runtime stage copies both the thin host binary and the hot-loadable modules:
+`/usr/local/bin/gpg-fingerprint-filter-gpu` + `/usr/local/bin/backends/libgpg_backend_*.so`
+(the CUDA module carries the `-lnvrtc`/`-lcuda` dependency; the host itself does not).
+
 ---
 
 ## Usage
@@ -110,10 +142,15 @@ Options:
   -t, --time-offset <DUR>       Max lookback window (seconds or suffix s/m/h/d/y) [default: 15552000 (180d)]
   -n, --count <N>               Number of keys to generate (0 = unlimited) [default: 1]
   -m, --batch-mode [Y/N]        Continue after match (shorthand for -n 0) [default: N]
-  -d, --device <IDS|all>        GPU device id(s), e.g. '0', '0,1', 'all' [default: 0]
-  -w, --thread-per-block <N>    Threads per block/threadgroup (multiple of 32) [default: 256]
-      --backend <cuda|metal>    Kernel dialect for --dump-kernel/--dry-run [default: platform]
-      --device-info             List detected GPUs and exit
+  -d, --device <IDS|all>        Device id(s) of the selected backend, e.g. '0', '0,1', 'all' [default: 0]
+  -w, --thread-per-block <N>    Threads per block/threadgroup (multiple of 32, 32..1024) [default: 256]
+      --backend <auto|cuda|metal|opencl|hip|vulkan|cpu>
+                                Runtime backend; 'hip'/'rocm' selects AMD ROCm,
+                                'vulkan'/'vk' selects Vulkan compute; 'auto' probes
+                                built-in and hot-loaded backends [default: auto]
+      --device-info             List devices of every available backend and exit
+                                (unloadable plugins and their driver errors are reported too)
+      --list-algorithms         Print the supported algorithm table and exit
   -j, --gpg-thread <N>          CPU threads for key generation [default: # of CPUs]
   -f, --pattern-file <FILE>     Load patterns from file (one per line, '#' comments)
       --primary-key <FILE>      Bind cv448 to an ed448 primary or x25519-v6 to an ed25519-v6 primary
@@ -243,3 +280,23 @@ gpg> addkey
 # Enter the cv25519 keygrip, set usage to Encrypt only (E), Q, set expiration, confirm
 gpg> save
 ```
+
+---
+
+## Credits & License
+
+- **Upstream & Inspirations**:
+  - [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/gpg-fingerprint-filter-gpu) — Original upstream CUDA + libgcrypt OpenPGP v4 fingerprint filter.
+  - [chx818/gpg-fingerprint-filter-gpu](https://github.com/chx818/gpg-fingerprint-filter-gpu) — Inspiration for NIST / Brainpool elliptic curve support (re-implemented from scratch against RFC 5639, RFC 6637, and libgcrypt).
+  - [dotfrankruan/gpg-fingerprint-filter](https://github.com/dotfrankruan/gpg-fingerprint-filter) — Inspiration for Apple Silicon Metal feasibility and macOS build support (this repository implements an independent runtime MSL JIT compiler and hot-loadable plugin architecture).
+- **Documentation**: See [docs/INDEX.md](docs/INDEX.md) for architecture specs, [algorithm costs](docs/algorithm-costs.md), [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
+- **License**: Released under the [MIT License](LICENSE) (see [NOTICE](NOTICE) for upstream fork and `libgcrypt` LGPL-2.1-or-later dynamic linkage notes).
+
+<details>
+<summary>关于用 GPU 给 GPG 凑“靓号”这件事</summary>
+
+为了在 40 或 64 位十六进制指纹末尾凑出 8 个顺眼字符，让几千个 GPU 核心加班把时间戳拨回去重算了上百亿次——结果发邮件或签 commit 时，大家一眼看到的还是你的名字和邮箱。不过自己 `gpg -K` 看一眼那串整整齐齐的尾号，确实挺解压的。
+
+</details>
+
+<!-- 🥚 愿每一张发烫的显卡都能按时算出心仪的靓号，且永远别忘了设强口令。 -->

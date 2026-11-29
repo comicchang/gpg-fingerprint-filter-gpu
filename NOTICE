@@ -1,0 +1,24 @@
+gpg-fingerprint-filter-gpu
+Copyright (c) gpg-fingerprint-filter-gpu Contributors
+
+Upstream & Referenced Projects (Acknowledgments):
+- cuihaoleo/gpg-fingerprint-filter-gpu
+  Original upstream project (CUDA + libgcrypt OpenPGP v4 fingerprint filter).
+  Note: the upstream repository did not include an explicit LICENSE file; the
+  MIT LICENSE in this repository covers all original contributions and
+  enhancements added in this fork.
+- chx818/gpg-fingerprint-filter-gpu
+  Referenced for additional elliptic-curve algorithm ideas (NIST / Brainpool).
+  All curve parameters, ECDH KDF encodings, and tests in this repository were
+  implemented independently against RFC 5639, RFC 6637, and libgcrypt.
+- dotfrankruan/gpg-fingerprint-filter
+  Referenced for Apple Silicon Metal feasibility and macOS build inspiration.
+  The Metal runtime MSL JIT compiler, plugin ABI, and dual-slot async runner
+  in this repository were designed and implemented independently.
+
+Runtime & Optional Dependencies (License Compatibility):
+- libgcrypt (LGPL-2.1-or-later), dynamically linked. MIT is compatible with
+  LGPL-2.1-or-later dynamic linkage.
+- Optional GPU backend plugins are loaded dynamically at run time (CUDA/NVRTC,
+  ROCm/HIP, Apple Metal, OpenCL 1.2, Vulkan/SPIR-V) and rely only on system
+  vendor drivers/loaders present on the host.
