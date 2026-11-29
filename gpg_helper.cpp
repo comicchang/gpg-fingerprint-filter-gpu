@@ -7,10 +7,12 @@
 #include <cstring>
 #include <memory>
 
+#ifndef _WIN32
 extern "C" {
 #include <pthread.h>
 #include <signal.h>
 }
+#endif
 
 using sexp_ptr = std::unique_ptr<gcry_sexp, decltype(&gcry_sexp_release)>;
 using mpi_ptr = std::unique_ptr<gcry_mpi, decltype(&gcry_mpi_release)>;
@@ -592,6 +594,48 @@ static std::vector<uint8_t> make_v5_signature(uint8_t sig_type,
 std::string GPGKey::normalize_algorithm(const std::string &algorithm) {
     const AlgoSpec *spec = lookup_algo_spec(algorithm);
     return spec ? std::string(spec->canonical) : std::string();
+}
+
+std::vector<GPGKey::AlgorithmInfo> GPGKey::algorithm_catalog() {
+    // Every accepted spelling, grouped by canonical name. lookup_algo_spec() is the single
+    // source of truth, so the catalog mirrors the parser exactly.
+    static const char *const kAliases[] = {
+        "rsa",              "rsa2048",          "rsa3072",           "rsa4096",
+        "nistp256",         "nistp384",         "nistp521",
+        "nistp256ecdh",     "nistp384ecdh",     "nistp521ecdh",
+        "ed25519",          "cv25519",          "x25519",
+        "brainpool256",     "brainpoolp256",    "brainpoolp256r1",
+        "brainpool384",     "brainpoolp384",    "brainpoolp384r1",
+        "brainpool512",     "brainpoolp512",    "brainpoolp512r1",   "p512",
+        "brainpool256ecdh", "brainpoolp256ecdh","brainpoolp256r1ecdh",
+        "brainpool384ecdh", "brainpoolp384ecdh","brainpoolp384r1ecdh",
+        "brainpool512ecdh", "brainpoolp512ecdh","brainpoolp512r1ecdh", "p512ecdh",
+        "secp256k1",        "ed448",            "cv448",             "x448",
+        "ed25519-v6",       "x25519-v6",
+    };
+    std::vector<AlgorithmInfo> out;
+    for (const char *alias : kAliases) {
+        const AlgoSpec *spec = lookup_algo_spec(alias);
+        if (!spec)
+            continue;
+        size_t idx = 0;
+        while (idx < out.size() && out[idx].canonical != spec->canonical)
+            idx++;
+        if (idx == out.size()) {
+            AlgorithmInfo info;
+            info.canonical = spec->canonical;
+            info.key_version = spec->key_version;
+            info.hash_chunks = spec->est_chunks;
+            info.encryption = spec->pk_algo == 18 || spec->pk_algo == 25; // ECDH / RFC 9580 X25519
+            out.push_back(std::move(info));
+        }
+        if (std::string(alias) != out[idx].canonical) {
+            if (!out[idx].aliases.empty())
+                out[idx].aliases += ", ";
+            out[idx].aliases += alias;
+        }
+    }
+    return out;
 }
 
 bool GPGKey::is_supported_algorithm(const std::string &algorithm) {
@@ -1205,8 +1249,10 @@ GPGWorker::GPGWorker(size_t n_thread, const std::string &algo)
     if (!GPGKey::is_supported_algorithm(algo))
         throw std::runtime_error("unsupported algorithm: " + algo);
 
+#ifndef _WIN32
     // Block SIGINT/SIGTERM in the spawning thread so worker threads inherit the blocked mask
-    // atomically without any startup race, then restore via RAII guard.
+    // atomically without any startup race, then restore via RAII guard. Windows has no POSIX
+    // signal masks; the standard std::thread workers below are used there as-is.
     sigset_t block_mask, old_mask;
     sigemptyset(&block_mask);
     sigaddset(&block_mask, SIGINT);
@@ -1219,6 +1265,7 @@ GPGWorker::GPGWorker(size_t n_thread, const std::string &algo)
         sigset_t old;
         ~SigMaskGuard() { pthread_sigmask(SIG_SETMASK, &old, nullptr); }
     } sig_guard{old_mask};
+#endif
 
     try {
         for (size_t i = 0; i < n_thread; i++) {

@@ -19,8 +19,9 @@ WORKDIR /src
 COPY Makefile *.hpp *.cpp ./
 COPY tests ./tests
 
-# Run full CPU verification suite + build CUDA binary against real libnvrtc & libcuda stubs
-RUN make test && make -j"$(nproc)"
+# Run full CPU verification suite + build the thin host binary and every auto-detected backend
+# module (CUDA here: libgpg_backend_cuda.so with -lnvrtc/-lcuda) against real libnvrtc & libcuda stubs
+RUN make test && make -j"$(nproc)" && ls -l backends
 
 # --- Stage 2: Minimal CUDA Runtime (~350MB vs ~3GB full runtime) ---
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu${UBUNTU_VERSION} AS runtime
@@ -34,9 +35,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /src/gpg-fingerprint-filter-gpu /usr/local/bin/gpg-fingerprint-filter-gpu
+# Hot-loadable GPU backend modules (libgpg_backend_cuda.so carries the -lnvrtc/-lcuda dependency);
+# the host binary itself links only libgcrypt, pthread and libdl and embeds the cpu fallback.
+COPY --from=builder /src/backends /usr/local/bin/backends
 
 LABEL org.opencontainers.image.title="gpg-fingerprint-filter-gpu" \
-      org.opencontainers.image.description="GPU-accelerated OpenPGP v4 vanity fingerprint generator (fused NVRTC SHA-1 + SWAR pattern DSL)" \
+      org.opencontainers.image.description="GPU-accelerated OpenPGP v4/v5/v6 vanity fingerprint generator (CUDA/HIP/Metal/OpenCL/Vulkan backends + portable CPU, runtime JIT)" \
       org.opencontainers.image.source="https://github.com/comicchang/gpg-fingerprint-filter-gpu"
 
 ENV NVIDIA_VISIBLE_DEVICES=all \

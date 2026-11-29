@@ -24,17 +24,10 @@
 #include <thread>
 #include <vector>
 
-extern "C" {
-#include <fcntl.h>
-#include <signal.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
-#include <unistd.h>
-}
-
 #include "gpg_helper.hpp"
 #include "gpu_runner.hpp"
 #include "pattern_compiler.hpp"
+#include "platform_compat.hpp"
 #include "sha1_precomp.hpp"
 
 namespace fs = std::filesystem;
@@ -58,7 +51,7 @@ struct Config {
     std::string algorithm = "rsa";
     std::string primary_key_file;      // x25519-v6: v6 Ed25519 primary to graft matched subkeys onto
     std::string device_spec = "0";
-    std::string backend = "auto";      // auto | cuda | metal (kernel inspection; the runner is build-time)
+    std::string backend = "auto";      // auto | cuda | metal | opencl | cpu (runtime selection)
     uint32_t base_time = 0;            // 0 = current time
     uint32_t time_offset = 15552000u;  // 180 days default
     uint32_t thread_per_block = 256u;  // optimal for 2-way ILP on Ampere/Ada/Blackwell & Apple GPUs
@@ -68,6 +61,7 @@ struct Config {
     bool dry_run = false;
     bool dump_kernel = false;
     bool device_info = false;
+    bool list_algorithms = false;
 };
 
 // Strict non-empty ASCII decimal uint64_t parser (rejects whitespace, signs, trailing junk, overflow).
@@ -163,9 +157,10 @@ static uint32_t parse_base_time(const std::string &s) {
     return static_cast<uint32_t>(val);
 }
 
-static std::vector<int> parse_device_list(const std::string &spec, int num_devices) {
+static std::vector<int> parse_device_list(const std::string &spec, int num_devices,
+                                          const std::string &backend) {
     if (num_devices <= 0)
-        throw std::runtime_error("no CUDA devices detected");
+        throw std::runtime_error("no devices detected for the '" + backend + "' backend");
     std::vector<int> out;
     if (spec == "all") {
         for (int i = 0; i < num_devices; i++) out.push_back(i);
@@ -178,11 +173,11 @@ static std::vector<int> parse_device_list(const std::string &spec, int num_devic
         std::string tok = (comma == std::string::npos) ? spec.substr(start) : spec.substr(start, comma - start);
         uint64_t id64 = parse_strict_u64(tok, "--device");
         if (id64 >= static_cast<uint64_t>(num_devices))
-            throw std::runtime_error("CUDA device id out of range: " + tok +
-                                     " (available: 0.." + std::to_string(num_devices - 1) + ")");
+            throw std::runtime_error("GPU device id out of range: " + tok + " (backend '" + backend +
+                                     "', available: 0.." + std::to_string(num_devices - 1) + ")");
         int id = static_cast<int>(id64);
         if (!seen.insert(id).second)
-            throw CliUsageError("duplicate CUDA device id in --device: " + tok);
+            throw CliUsageError("duplicate GPU device id in --device: " + tok);
         out.push_back(id);
         if (comma == std::string::npos) break;
         start = comma + 1;
@@ -247,37 +242,31 @@ static std::string format_fpr_spaced(const std::string &fpr) {
 static constexpr size_t MAX_PRIMARY_KEY_FILE_BYTES = 16 * 1024 * 1024; // 16 MiB cap
 
 static std::vector<uint8_t> read_binary_file(const std::string &path, const std::string &what) {
-    struct stat st{};
-    if (::stat(path.c_str(), &st) != 0)
-        throw std::runtime_error("failed to stat " + what + " '" + path + "': " + std::strerror(errno));
-    if (!S_ISREG(st.st_mode))
+    const platform_compat::PathStatus st = platform_compat::path_status(path);
+    if (!st.exists)
+        throw std::runtime_error("failed to stat " + what + " '" + path + "': " + st.error);
+    if (!st.is_regular)
         throw std::runtime_error(what + " '" + path + "' is not a regular file");
-    if ((st.st_mode & 0077) != 0) {
-        fprintf(stderr, "[WARN] %s '%s' has loose permissions (%04o); recommend chmod 600\n",
-                what.c_str(), path.c_str(), static_cast<unsigned>(st.st_mode & 0777));
+    if (st.permission_bits_known) {
+        if ((st.permission_bits & 0077) != 0) {
+            fprintf(stderr, "[WARN] %s '%s' has loose permissions (%04o); recommend chmod 600\n",
+                    what.c_str(), path.c_str(), st.permission_bits);
+        }
+    } else if (!platform_compat::is_file_private(path)) {
+        fprintf(stderr,
+                "[WARN] %s '%s' is not restricted to the current user; restrict its DACL "
+                "to your account\n",
+                what.c_str(), path.c_str());
     }
-    if (st.st_size < 0 || static_cast<size_t>(st.st_size) > MAX_PRIMARY_KEY_FILE_BYTES)
+    if (st.size > MAX_PRIMARY_KEY_FILE_BYTES)
         throw std::runtime_error(what + " '" + path + "' exceeds 16 MiB size limit");
     std::ifstream in(path, std::ios::binary);
     if (!in)
         throw std::runtime_error("failed to open " + what + " '" + path + "'");
-    std::vector<uint8_t> data(static_cast<size_t>(st.st_size));
-    if (st.st_size > 0 && !in.read(reinterpret_cast<char *>(data.data()), st.st_size))
+    std::vector<uint8_t> data(static_cast<size_t>(st.size));
+    if (st.size > 0 && !in.read(reinterpret_cast<char *>(data.data()), st.size))
         throw std::runtime_error("failed to read " + what + " '" + path + "'");
     return data;
-}
-
-static void write_all_fd(int fd, const void *data, size_t len, const std::string &path) {
-    const uint8_t *p = static_cast<const uint8_t *>(data);
-    while (len > 0) {
-        ssize_t w = ::write(fd, p, len);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            throw std::runtime_error("failed while writing key file '" + path + "': " + std::strerror(errno));
-        }
-        p += static_cast<size_t>(w);
-        len -= static_cast<size_t>(w);
-    }
 }
 
 void print_help() {
@@ -285,17 +274,30 @@ void print_help() {
     printf("Positional arguments:\n");
     printf("  <pattern>                     Fingerprint pattern (omit if using -f/--pattern-file)\n");
     printf("  <output_dir>                  Directory to save matched keys (<ts>-<full_fpr>.gpg)\n\n");
+    printf("Available backends: ");
+    bool first_backend = true;
+    for (const auto &name : available_gpu_backends()) {
+        printf("%s%s", first_backend ? "" : ", ", name.c_str());
+        first_backend = false;
+    }
+    printf("  (default kernel dialect: %s)\n\n", platform_default_gpu_backend());
     printf("Options:\n");
     printf("  -a, --algorithm <ALGO>        PGP algorithm: %s [default: rsa]\n",
            GPGKey::supported_algorithms_help());
+    printf("                                ('-a list' prints the full table)\n");
     printf("  -b, --base-time <TIME>        Base timestamp: 0/now, UNIX epoch, or YYYY-MM-DD [default: now]\n");
     printf("  -t, --time-offset <DUR>       Max lookback window (seconds or suffix s/m/h/d/y) [default: 15552000 (180d)]\n");
     printf("  -n, --count <N>               Number of keys to generate (0 = unlimited) [default: 1]\n");
     printf("  -m, --batch-mode [Y/N]        Continue after match (shorthand for -n 0) [default: N]\n");
-    printf("  -d, --device <IDS|all>        GPU device id(s), e.g. '0', '0,1', 'all' [default: 0]\n");
+    printf("  -d, --device <IDS|all>        Device id(s) of the selected backend, e.g. '0', '0,1', 'all' [default: 0]\n");
     printf("  -w, --thread-per-block <N>    Threads per block/threadgroup (multiple of 32, 32..1024) [default: 256]\n");
-    printf("      --backend <cuda|metal>    Kernel dialect for --dump-kernel/--dry-run (default: platform)\n");
-    printf("      --device-info             List detected %s GPUs and exit\n", platform_default_gpu_backend());
+    printf("      --backend <auto|cuda|metal|opencl|hip|vulkan|cpu>\n");
+    printf("                                Runtime backend; 'hip'/'rocm' selects AMD ROCm,\n");
+    printf("                                'vulkan'/'vk' selects Vulkan compute; 'auto' probes\n");
+    printf("                                built-in and hot-loaded backends [default: auto]\n");
+    printf("      --device-info             List devices of every available backend (or --backend X) and exit\n");
+    printf("                                (unloadable plugins and their driver errors are reported too)\n");
+    printf("      --list-algorithms         Print the supported algorithm table and exit\n");
     printf("  -j, --gpg-thread <N>          CPU threads for key generation [default: # of CPUs]\n");
     printf("  -f, --pattern-file <FILE>     Load patterns from file (one per line, '#' comments)\n");
     printf("      --primary-key <FILE>      Bind a matching encryption subkey to a binary, unprotected\n");
@@ -304,7 +306,8 @@ void print_help() {
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
-    printf("  -h, --help                    Show this help message\n\n");
+    printf("  -h, --help                    Show this help message\n");
+    printf("                                Value options also accept --opt=value (e.g. --backend=cpu)\n\n");
     printf("Pattern DSL examples:\n");
     printf("  deadbeef                      Suffix match (equals 'deadbeef$')\n");
     printf("  ^deadbeef                     Prefix match\n");
@@ -313,6 +316,81 @@ void print_help() {
     printf("  x{8}|(xy){4}                  Repeating digits/groups (backreferences g-z)\n");
     printf("  [0-9]{8}                      8 trailing decimal digits (also [a-f], [^0-9], . / ?)\n");
     printf("  @asc(8)|@desc(8)|@pal(8)      Ascending run, descending run, or palindrome\n");
+}
+
+// Categorized algorithm table (-a list / --list-algorithms). Rows come from the parser's own
+// alias table via GPGKey::algorithm_catalog(), so names and chunk counts cannot drift.
+static void print_algorithm_table() {
+    const std::vector<GPGKey::AlgorithmInfo> catalog = GPGKey::algorithm_catalog();
+    printf("Supported algorithms (%zu total)\n", catalog.size());
+    const struct {
+        uint8_t version;
+        const char *title;
+        const char *hash;
+        const char *count_label;
+    } groups[] = {
+        {4, "SHA-1 · 40-hex fingerprint · 1-9 SHA-1 chunks", "SHA-1", "CHUNKS"},
+        {5, "LibrePGP SHA-256 · 64-hex fingerprint · 2 SHA-256 blocks", "SHA-256", "BLOCKS"},
+        {6, "RFC 9580 SHA-256 · 64-hex fingerprint · 1 SHA-256 block", "SHA-256", "BLOCKS"},
+    };
+    for (const auto &group : groups) {
+        printf("\n[V%u] %s\n", static_cast<unsigned>(group.version), group.title);
+        printf("  %-20s %-6s %-7s %s\n", "ALGORITHM", group.count_label, "HASH", "NOTES");
+        for (const auto &info : catalog) {
+            if (info.key_version != group.version)
+                continue;
+            std::string notes = info.encryption ? "encryption subkey" : "signing/primary";
+            if (!info.aliases.empty())
+                notes += " · aliases: " + info.aliases;
+            printf("  %-20s %-6u %-7s %s\n", info.canonical.c_str(), info.hash_chunks, group.hash,
+                   notes.c_str());
+        }
+    }
+}
+
+// --device-info: every compiled backend by default, or just the requested one.
+static void print_device_info(const std::string &backend) {
+    std::vector<std::string> targets;
+    if (backend == "auto")
+        targets = available_gpu_backends();
+    else
+        targets.push_back(backend);
+
+    printf("Backends: ");
+    bool first = true;
+    for (const auto &name : available_gpu_backends()) {
+        printf("%s%s", first ? "" : ", ", name.c_str());
+        first = false;
+    }
+    printf("\n");
+    for (const auto &name : targets) {
+        std::vector<GpuDeviceInfo> devs;
+        try {
+            devs = list_gpu_devices(name);
+        } catch (const std::exception &e) {
+            printf("  %-6s: probe failed: %s\n", name.c_str(), e.what());
+            continue;
+        }
+        if (devs.empty()) {
+            printf("  %-6s: (no devices)\n", name.c_str());
+            continue;
+        }
+        for (const auto &di : devs) {
+            printf("  %-6s device #%d: %s (%s)\n", name.c_str(), di.ordinal, di.name.c_str(),
+                   di.detail.c_str());
+        }
+        fflush(stdout);
+    }
+    // Unloadable plugins are skipped by `auto`, but --device-info explains why they are missing
+    // (e.g. a CUDA plugin on a host without libcuda.so.1, or a stale-ABI plugin binary).
+    for (const auto &diag : backend_load_diagnostics())
+        printf("  warning: %s\n", diag.c_str());
+    if (!backend_search_dirs().empty()) {
+        printf("Plugin dirs:");
+        for (const auto &dir : backend_search_dirs())
+            printf(" %s", dir.c_str());
+        printf("\n");
+    }
 }
 
 // `primary` is nullptr for v4/standalone-v6 runs; for x25519-v6 graft runs it is the loaded
@@ -349,41 +427,47 @@ static bool save_matched_key(const Config &conf,
         ~PacketScrubber() noexcept { secure_zero(buf.data(), buf.size()); }
     } scrub_packet{packet};
 
-    // Open exclusively with strict 0600 permissions + O_NOFOLLOW|O_CLOEXEC so existing keys are never overwritten.
-    fs::path out_path;
+    // Open exclusively (CREATE_NEW on Windows, O_CREAT|O_EXCL|O_CLOEXEC 0600 on POSIX) so an
+    // existing key file is never overwritten and the new one is owner-only from creation.
+    std::string out_path;
     int fd = -1;
     for (uint64_t suffix = 0; suffix < 10000; suffix++) {
         std::string fname = std::to_string(ts) + "-" + fpr_hex;
         if (suffix > 0)
             fname += "." + std::to_string(suffix);
         fname += ".gpg";
-        out_path = fs::path(conf.output) / fname;
-        fd = ::open(out_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        out_path = (fs::path(conf.output) / fname).string();
+        bool already_exists = false;
+        fd = platform_compat::try_create_exclusive_0600(out_path, already_exists);
         if (fd >= 0) break;
-        if (errno != EEXIST) {
-            throw std::runtime_error("failed to create output file '" + out_path.string() +
-                                     "': " + std::strerror(errno));
-        }
+        // already_exists == true: try the next numeric suffix.
     }
     if (fd < 0)
         throw std::runtime_error("failed to allocate unique filename in " + conf.output);
 
     try {
-        write_all_fd(fd, packet.data(), packet.size(), out_path.string());
-        if (::fsync(fd) != 0 && errno != EINVAL && errno != EROFS) {
-            throw std::runtime_error("fsync() failed on '" + out_path.string() +
-                                     "': " + std::strerror(errno));
+        try {
+            platform_compat::write_fd(fd, packet.data(), packet.size());
+        } catch (const std::exception &e) {
+            throw std::runtime_error("failed while writing key file '" + out_path +
+                                     "': " + e.what());
         }
-        if (::close(fd) != 0) {
-            int saved = errno;
+        if (!platform_compat::sync_fd(fd)) {
+            const int saved = errno;
+            throw std::runtime_error("fsync() failed on '" + out_path +
+                                     "': " + std::strerror(saved));
+        }
+        if (platform_compat::close_fd(fd) != 0) {
+            const int saved = errno;
             fd = -1;
-            throw std::runtime_error("close() failed on '" + out_path.string() +
+            throw std::runtime_error("close() failed on '" + out_path +
                                      "': " + std::strerror(saved));
         }
         fd = -1;
     } catch (...) {
-        if (fd >= 0) ::close(fd);
-        ::unlink(out_path.c_str());
+        if (fd >= 0)
+            platform_compat::close_fd(fd);
+        platform_compat::unlink_file(out_path);
         throw;
     }
 
@@ -398,13 +482,9 @@ static bool save_matched_key(const Config &conf,
 }
 
 static int run_search(const Config &conf) {
-    struct sigaction sa{};
-    sa.sa_handler = signal_handler;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;
-    sigaction(SIGINT, &sa, nullptr);
-    sigaction(SIGTERM, &sa, nullptr);
-    umask(0077);
+    if (!platform_compat::install_signal_handlers(signal_handler))
+        fprintf(stderr, "[WARN] failed to install SIGINT/SIGTERM handlers\n");
+    platform_compat::umask_0077();
 
     if (!GPGKey::is_supported_algorithm(conf.algorithm))
         throw CliUsageError("unsupported algorithm: " + conf.algorithm +
@@ -424,12 +504,22 @@ static int run_search(const Config &conf) {
     popts.sha256 = GPGKey::is_sha256_algorithm(conf.algorithm);
     CompiledPattern compiled = compile_pattern_spec(pattern_str, popts);
 
-    const GpuBackendKind backend_kind = gpu_backend_from_name(
-        conf.backend == "auto" ? platform_default_gpu_backend() : conf.backend);
+    // Kernel dialect used by --dump-kernel/--dry-run. The CPU backend has no kernel dialect at
+    // all (it evaluates with the shared reference matcher), so it is treated separately.
+    const std::string requested_backend = conf.backend;
+    const bool cpu_dialect = requested_backend == "cpu";
+    const GpuBackendKind backend_kind =
+        cpu_dialect ? GpuBackendKind::Cuda
+                    : gpu_backend_from_name(requested_backend == "auto"
+                                                ? platform_default_gpu_backend()
+                                                : requested_backend);
 
     const std::string canonical_algo = GPGKey::normalize_algorithm(conf.algorithm);
     uint32_t est_chunks = GPGKey::expected_hash_chunks(conf.algorithm);
     if (conf.dump_kernel) {
+        if (cpu_dialect)
+            throw CliUsageError("--dump-kernel requires a GPU backend (cuda|metal|opencl|hip|vulkan); "
+                                "the cpu backend has no kernel source");
         std::cout << generate_fused_kernel(backend_kind, est_chunks, compiled);
         return 0;
     }
@@ -451,7 +541,7 @@ static int run_search(const Config &conf) {
     if (compiled.estimated_hit_probability > 0.0) {
         double expected_hashes = 1.0 / compiled.estimated_hit_probability;
         printf("Difficulty: %.2f bits (~%.3g hashes per match)\n",
-               compiled.estimated_difficulty_bits, expected_hashes);
+               std::max(0.0, compiled.estimated_difficulty_bits), expected_hashes);
     }
 
     const uint32_t base_time = conf.base_time ? conf.base_time : static_cast<uint32_t>(std::time(nullptr));
@@ -479,16 +569,16 @@ static int run_search(const Config &conf) {
     }
 
     if (conf.dry_run) {
-        printf("\n[Dry-run] Generated SWAR match predicates (%s dialect):\n%s",
-               gpu_backend_name(backend_kind),
-               generate_match_functions(backend_kind, compiled).c_str());
+        if (cpu_dialect) {
+            printf("\n[Dry-run] CPU backend: no kernel dialect; candidates are evaluated by the "
+                   "shared reference matcher (CompiledPattern::matches_cpu).\n");
+        } else {
+            printf("\n[Dry-run] Generated SWAR match predicates (%s dialect):\n%s",
+                   gpu_backend_name(backend_kind),
+                   generate_match_functions(backend_kind, compiled).c_str());
+        }
         return 0;
     }
-
-    if (std::string(compiled_gpu_backend()) != gpu_backend_name(backend_kind))
-        throw CliUsageError(std::string("this binary was built with the ") + compiled_gpu_backend() +
-                            " backend; --backend " + gpu_backend_name(backend_kind) +
-                            " is only usable with --dump-kernel/--dry-run");
 
     if (conf.output.empty())
         throw CliUsageError("missing <output_dir> argument");
@@ -500,15 +590,36 @@ static int run_search(const Config &conf) {
                                  "': " + (ec ? ec.message() : "path exists and is not a directory"));
     }
     {
-        struct stat dir_st{};
-        if (::stat(conf.output.c_str(), &dir_st) == 0 && (dir_st.st_mode & 0077) != 0) {
-            fprintf(stderr, "[WARN] output directory '%s' has loose permissions (%04o); recommend chmod 700\n",
-                    conf.output.c_str(), static_cast<unsigned>(dir_st.st_mode & 0777));
+        const platform_compat::PathStatus dir_st = platform_compat::path_status(conf.output);
+        if (!platform_compat::is_directory_private(conf.output)) {
+            if (dir_st.permission_bits_known) {
+                fprintf(stderr,
+                        "[WARN] output directory '%s' has loose permissions (%04o); recommend "
+                        "chmod 700\n",
+                        conf.output.c_str(), dir_st.permission_bits);
+            } else {
+                fprintf(stderr,
+                        "[WARN] output directory '%s' is not restricted to the current user; "
+                        "restrict its DACL to your account\n",
+                        conf.output.c_str());
+            }
         }
     }
 
-    auto all_devs = list_gpu_devices();
-    auto selected_ids = parse_device_list(conf.device_spec, static_cast<int>(all_devs.size()));
+    // Resolve the runtime backend once; "auto" probes every compiled backend (CPU last).
+    const std::string backend = resolve_gpu_backend(requested_backend);
+    {
+        std::string compiled_list;
+        for (const auto &name : available_gpu_backends()) {
+            if (!compiled_list.empty()) compiled_list += ", ";
+            compiled_list += name;
+        }
+        printf("Backend   : %s%s | available: %s\n", backend.c_str(),
+               requested_backend == "auto" ? " (auto)" : "", compiled_list.c_str());
+    }
+
+    auto all_devs = list_gpu_devices(backend);
+    auto selected_ids = parse_device_list(conf.device_spec, static_cast<int>(all_devs.size()), backend);
 
     const size_t n_cpu = conf.gpg_thread > 0
                              ? conf.gpg_thread
@@ -520,16 +631,16 @@ static int run_search(const Config &conf) {
            conf.target_count == 0 ? "unlimited" : std::to_string(conf.target_count).c_str(),
            n_cpu);
 
-    // Initialize GPU runners and JIT-compile fused kernels before starting search
+    // Initialize device runners and JIT-compile fused kernels before starting the search.
     std::vector<std::unique_ptr<GpuDeviceRunner>> runners;
     runners.reserve(selected_ids.size());
     for (int id : selected_ids) {
-        auto runner = create_gpu_runner(id, conf.time_offset, conf.thread_per_block, compiled);
+        auto runner =
+            create_gpu_runner(backend, id, conf.time_offset, conf.thread_per_block, compiled);
         runner->ensure_kernel_compiled(est_chunks);
         const auto &di = runner->device_info();
-        printf("GPU #%d    : %s [%s] (%s, block=%u)\n",
-               di.ordinal, di.name.c_str(), di.backend.c_str(), di.detail.c_str(),
-               conf.thread_per_block);
+        printf("Device    : %s #%d [%s] %s (%s, block=%u)\n", di.is_gpu ? "GPU" : "CPU", di.ordinal,
+               di.backend.c_str(), di.name.c_str(), di.detail.c_str(), conf.thread_per_block);
         runners.push_back(std::move(runner));
     }
     fflush(stdout);
@@ -625,26 +736,41 @@ static int run_search(const Config &conf) {
     for (auto &r : runners)
         gpu_threads.emplace_back(gpu_loop, r.get());
 
-    // Progress reporter loop (refreshes every 250ms, cleanly separated from GPU hot loop)
+    // Progress reporter loop (250 ms cadence, cleanly separated from the device hot loop).
+    // Interactive terminals get an in-place \r refresh; pipes/redirection get a plain periodic
+    // line every 5 s (and the final summary), so logs stay readable.
+    const bool tty_progress = platform_compat::isatty_stdout();
+    auto last_periodic = std::chrono::steady_clock::now();
     while (!g_stop_signal && !stop_all.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
         uint64_t h = total_hashes.load(std::memory_order_relaxed);
         uint64_t m = total_matches.load(std::memory_order_relaxed);
-        double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const auto now = std::chrono::steady_clock::now();
+        double elapsed = std::chrono::duration<double>(now - t0).count();
         if (elapsed > 0.0 && h > 0) {
             double hps = static_cast<double>(h) / elapsed;
             double eta_sec = (compiled.estimated_hit_probability > 0.0 && hps > 0.0)
                                  ? (1.0 / (compiled.estimated_hit_probability * hps))
                                  : -1.0;
+            char line[320];
+            std::snprintf(line, sizeof(line),
+                          "Speed: %s | Tested: %.2fM | Matches: %llu%s | Avg/match: %s",
+                          format_speed(hps).c_str(), static_cast<double>(h) / 1e6,
+                          static_cast<unsigned long long>(m),
+                          conf.target_count > 0
+                              ? ("/" + std::to_string(conf.target_count)).c_str()
+                              : "",
+                          format_eta(eta_sec).c_str());
             std::lock_guard<std::mutex> lk(io_mutex);
-            if (!stop_all.load(std::memory_order_relaxed)) {
-                printf("\rSpeed: %s | Tested: %.2fM | Matches: %llu%s | Avg/match: %s   ",
-                       format_speed(hps).c_str(),
-                       static_cast<double>(h) / 1e6,
-                       static_cast<unsigned long long>(m),
-                       conf.target_count > 0 ? ("/" + std::to_string(conf.target_count)).c_str() : "",
-                       format_eta(eta_sec).c_str());
+            if (stop_all.load(std::memory_order_relaxed))
+                break;
+            if (tty_progress) {
+                printf("\r%-96s", line);
                 fflush(stdout);
+            } else if (now - last_periodic >= std::chrono::seconds(5)) {
+                printf("%s\n", line);
+                fflush(stdout);
+                last_periodic = now;
             }
         }
     }
@@ -691,61 +817,109 @@ int main(int argc, char *argv[]) {
     try {
         for (int i = 1; i < argc; i++) {
             std::string arg = argv[i];
+            std::string inline_value;
+            bool has_inline_value = false;
+            // Long options accept both `--opt value` and `--opt=value`.
+            if (arg.size() > 2 && arg[0] == '-' && arg[1] == '-') {
+                const size_t eq = arg.find('=');
+                if (eq != std::string::npos) {
+                    inline_value = arg.substr(eq + 1);
+                    arg.resize(eq);
+                    has_inline_value = true;
+                }
+            }
+            auto value = [&](const std::string &opt) -> std::string {
+                if (has_inline_value) {
+                    has_inline_value = false;
+                    return inline_value;
+                }
+                return require_value(i, opt);
+            };
+            auto reject_inline = [&]() {
+                if (has_inline_value)
+                    throw CliUsageError("option '" + arg + "' does not take a value");
+            };
+
             if (arg == "-h" || arg == "--help") {
+                reject_inline();
                 print_help();
                 return 0;
             } else if (arg == "-a" || arg == "--algorithm") {
-                conf.algorithm = require_value(i, arg);
+                conf.algorithm = value(arg);
+                if (to_lower_ascii(conf.algorithm) == "list")
+                    conf.list_algorithms = true;
             } else if (arg == "-b" || arg == "--base-time") {
-                conf.base_time = parse_base_time(require_value(i, arg));
+                conf.base_time = parse_base_time(value(arg));
             } else if (arg == "-t" || arg == "--time-offset") {
-                conf.time_offset = parse_duration_seconds(require_value(i, arg));
+                conf.time_offset = parse_duration_seconds(value(arg));
             } else if (arg == "-w" || arg == "--thread-per-block") {
-                uint64_t tpb = parse_strict_u64(require_value(i, arg), arg);
+                uint64_t tpb = parse_strict_u64(value(arg), arg);
                 if (tpb < 32 || tpb > 1024 || (tpb % 32) != 0)
                     throw CliUsageError("--thread-per-block must be a multiple of 32 in [32, 1024]");
                 conf.thread_per_block = static_cast<uint32_t>(tpb);
             } else if (arg == "-j" || arg == "--gpg-thread") {
-                uint64_t j = parse_strict_u64(require_value(i, arg), arg);
+                uint64_t j = parse_strict_u64(value(arg), arg);
                 if (j == 0 || j > 1024)
                     throw CliUsageError("--gpg-thread must be in [1, 1024]");
                 conf.gpg_thread = static_cast<size_t>(j);
             } else if (arg == "-n" || arg == "--count") {
-                conf.target_count = parse_strict_u64(require_value(i, arg), arg);
+                conf.target_count = parse_strict_u64(value(arg), arg);
             } else if (arg == "-d" || arg == "--device") {
-                conf.device_spec = require_value(i, arg);
+                conf.device_spec = value(arg);
             } else if (arg == "-f" || arg == "--pattern-file") {
-                conf.pattern_file = require_value(i, arg);
+                conf.pattern_file = value(arg);
             } else if (arg == "--primary-key") {
-                conf.primary_key_file = require_value(i, arg);
+                conf.primary_key_file = value(arg);
             } else if (arg == "-m" || arg == "--batch-mode") {
                 // Backward-compatible: accept case-insensitive Y/N/YES/NO/TRUE/FALSE OR bare -m flag.
                 // Intentionally does NOT swallow '0'/'1' so patterns like `-m 0 ./out` remain unambiguous.
-                if (i + 1 < argc) {
+                std::string mode;
+                if (has_inline_value) {
+                    mode = to_lower_ascii(inline_value);
+                    has_inline_value = false;
+                } else if (i + 1 < argc) {
                     std::string next_lo = to_lower_ascii(argv[i + 1]);
-                    if (next_lo == "y" || next_lo == "yes" || next_lo == "true") {
-                        conf.target_count = 0;
+                    if (next_lo == "y" || next_lo == "yes" || next_lo == "true" ||
+                        next_lo == "n" || next_lo == "no" || next_lo == "false") {
+                        mode = next_lo;
                         i++;
-                        continue;
-                    } else if (next_lo == "n" || next_lo == "no" || next_lo == "false") {
-                        if (conf.target_count == 0) conf.target_count = 1;
-                        i++;
-                        continue;
                     }
                 }
-                conf.target_count = 0;
+                if (mode == "y" || mode == "yes" || mode == "true") {
+                    conf.target_count = 0;
+                } else if (mode == "n" || mode == "no" || mode == "false") {
+                    if (conf.target_count == 0) conf.target_count = 1;
+                } else if (!mode.empty()) {
+                    throw CliUsageError("--batch-mode expects Y or N (got '" + mode + "')");
+                } else {
+                    conf.target_count = 0;
+                }
             } else if (arg == "--distinct-vars") {
+                reject_inline();
                 conf.distinct_vars = true;
             } else if (arg == "--dry-run") {
+                reject_inline();
                 conf.dry_run = true;
             } else if (arg == "--dump-kernel") {
+                reject_inline();
                 conf.dump_kernel = true;
             } else if (arg == "--backend") {
-                conf.backend = to_lower_ascii(require_value(i, arg));
-                if (conf.backend != "auto" && conf.backend != "cuda" && conf.backend != "metal")
-                    throw CliUsageError("--backend must be 'cuda', 'metal', or 'auto' (got '" +
-                                        conf.backend + "')");
+                conf.backend = to_lower_ascii(value(arg));
+                if (conf.backend == "rocm")
+                    conf.backend = "hip"; // ROCm is the platform; hip is the backend name
+                if (conf.backend == "vk")
+                    conf.backend = "vulkan"; // short alias
+                if (conf.backend != "auto" && conf.backend != "cuda" && conf.backend != "metal" &&
+                    conf.backend != "opencl" && conf.backend != "hip" &&
+                    conf.backend != "vulkan" && conf.backend != "cpu")
+                    throw CliUsageError(
+                        "--backend must be auto, cuda, metal, opencl, hip (rocm), vulkan (vk), or "
+                        "cpu (got '" + conf.backend + "')");
+            } else if (arg == "--list-algorithms") {
+                reject_inline();
+                conf.list_algorithms = true;
             } else if (arg == "--device-info") {
+                reject_inline();
                 conf.device_info = true;
             } else if (arg == "--") {
                 for (int j = i + 1; j < argc; j++)
@@ -758,15 +932,13 @@ int main(int argc, char *argv[]) {
             }
         }
 
+        if (conf.list_algorithms) {
+            print_algorithm_table();
+            return 0;
+        }
+
         if (conf.device_info) {
-            const std::string want =
-                conf.backend == "auto" ? platform_default_gpu_backend() : conf.backend;
-            if (want != compiled_gpu_backend())
-                throw CliUsageError(std::string("this binary was built with the ") +
-                                    compiled_gpu_backend() + " backend (requested " + want + ")");
-            for (const auto &di : list_gpu_devices())
-                printf("GPU #%d    : %s [%s] (%s)\n", di.ordinal, di.name.c_str(),
-                       di.backend.c_str(), di.detail.c_str());
+            print_device_info(conf.backend);
             return 0;
         }
 
@@ -809,10 +981,7 @@ int main(int argc, char *argv[]) {
         }
 
         // Prevent secret keys from ever being written to core dumps.
-        {
-            struct rlimit rl{0, 0};
-            (void)::setrlimit(RLIMIT_CORE, &rl);
-        }
+        platform_compat::disable_core_dumps();
         return run_search(conf);
     } catch (const CliUsageError &e) {
         std::cerr << "Error: " << e.what() << "\n\n";

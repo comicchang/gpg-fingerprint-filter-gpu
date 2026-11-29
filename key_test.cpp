@@ -23,7 +23,7 @@ const char *cuGetErrorName_wrapper(CUresult err) {
     return msg;
 }
 
-std::vector<GpuDeviceInfo> list_gpu_devices() {
+std::vector<GpuDeviceInfo> list_cuda_devices() {
     CU_CALL(cuInit, 0);
     int count = 0;
     CU_CALL(cuDeviceGetCount, &count);
@@ -40,7 +40,7 @@ std::vector<GpuDeviceInfo> list_gpu_devices() {
         CU_CALL(cuDeviceGetAttribute, &sm_count, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev);
         GpuDeviceInfo info;
         info.ordinal = i;
-        info.backend = compiled_gpu_backend();
+        info.backend = "cuda";
         info.name = name_buf;
         info.detail = "CC " + std::to_string(major) + "." + std::to_string(minor) + ", " +
                       std::to_string(sm_count) + " SMs";
@@ -49,12 +49,10 @@ std::vector<GpuDeviceInfo> list_gpu_devices() {
     return devs;
 }
 
-const char *compiled_gpu_backend() { return "cuda"; }
-
-std::unique_ptr<GpuDeviceRunner> create_gpu_runner(int device_ordinal,
-                                                   u32 time_offset,
-                                                   u32 thread_per_block,
-                                                   const CompiledPattern &pattern) {
+std::unique_ptr<GpuDeviceRunner> create_cuda_runner(int device_ordinal,
+                                                    u32 time_offset,
+                                                    u32 thread_per_block,
+                                                    const CompiledPattern &pattern) {
     return std::make_unique<CudaDeviceRunner>(device_ordinal, time_offset, thread_per_block, pattern);
 }
 
@@ -78,7 +76,7 @@ CudaDeviceRunner::CudaDeviceRunner(int device_ordinal,
         char name_buf[256] = {};
         CU_CALL(cuDeviceGetName, name_buf, sizeof(name_buf), cu_device_);
         info_.ordinal = device_ordinal;
-        info_.backend = compiled_gpu_backend();
+        info_.backend = "cuda";
         info_.name = name_buf;
         CU_CALL(cuDeviceGetAttribute, &cc_major_, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, cu_device_);
         CU_CALL(cuDeviceGetAttribute, &cc_minor_, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, cu_device_);
@@ -260,46 +258,29 @@ void CudaDeviceRunner::submit_async(int slot, GPGKey &&key, u32 base_time) {
 
     bind_ctx();
 
-    // Prevent timestamp underflow below 0 (UNIX epoch 1970)
-    u32 effective_offsets = std::min(time_offset_, base_time);
-    if (effective_offsets == 0)
-        effective_offsets = 1;
-
-    // v4 preimages are 0x99-tagged (SHA-1); v5 (LibrePGP, 0x9A) and v6 (RFC 9580, 0x9B)
-    // preimages are SHA-256. Mismatches would silently hash with the wrong algorithm.
-    const auto packet = key.load_fpr_hash_packet();
-    DIE_ON_ERR(!packet.empty());
-    DIE_ON_ERR((packet[0] == 0x9A || packet[0] == 0x9B) == pattern_.sha256);
     PipelineSlot &s = slots_[slot];
-    auto launch = [&](u32 chunks, const void *payload) {
-        ensure_kernel_compiled(chunks);
-        CUfunction func = kernel_cache_.at(chunks).func;
-        s.key.emplace(std::move(key));
-        s.base_time = base_time;
-        s.total_offsets = effective_offsets;
-        s.busy = true;
+    // Shared host-side preparation: underflow guard, v4/v5/v6 tag validation, padded job bytes.
+    const PreparedSearchJob job = prepare_search_job(key, pattern_, base_time, time_offset_);
+    const u32 chunks = job.n_chunk;
 
-        CU_CALL(cuMemsetD32Async, s.d_matches, 0u, 1, s.stream);
+    ensure_kernel_compiled(chunks);
+    const CUfunction func = kernel_cache_.at(chunks).func;
+    s.key.emplace(std::move(key));
+    s.base_time = base_time;
+    s.total_offsets = job.total_offsets;
+    s.busy = true;
 
-        // The driver copies the by-value job argument before returning.
-        void *args[] = {const_cast<void *>(payload), &base_time, &effective_offsets, &s.d_matches};
-        CU_CALL(cuLaunchKernel, func, grid_blocks_, 1, 1, thread_per_block_, 1, 1,
-                0, s.stream, args, nullptr);
-    };
+    CU_CALL(cuMemsetD32Async, s.d_matches, 0u, 1, s.stream);
 
-    if (pattern_.sha256) {
-        // 1 padded block for RFC 9580 v6, 2 for LibrePGP v5 (e.g. Ed448/X448). The block
-        // count is both the kernel-cache key and the runtime KernelJobArgs.n_blocks, and the
-        // whole job is passed by value exactly like the SHA-1 c0/extra payload.
-        const Sha256SearchJob job = build_sha256_search_block(packet);
-        launch(job.n_blocks, &job);
-    } else {
-        const Sha1KeyPrecomp precomp = build_sha1_precomp(packet);
-        launch(precomp.n_chunk, &precomp.c0);
-    }
+    // The driver copies the by-value job argument before returning.
+    const void *payload = job.payload();
+    u32 total_offsets = job.total_offsets; // cuLaunchKernel takes non-const argument pointers
+    void *args[] = {const_cast<void *>(payload), &base_time, &total_offsets, &s.d_matches};
+    CU_CALL(cuLaunchKernel, func, grid_blocks_, 1, 1, thread_per_block_, 1, 1,
+            0, s.stream, args, nullptr);
 
     // 3. Async D2H copy of match buffer into pinned host memory
-    CU_CALL(cuMemcpyDtoHAsync, s.h_matches, s.d_matches, sizeof(MatchBuffer), s.stream);
+    CU_CALL(cuMemcpyDtoHAsync, s.h_matches, s.d_matches, sizeof(GpuMatchBuffer), s.stream);
 }
 
 std::optional<CudaDeviceRunner::CollectedBatch> CudaDeviceRunner::collect_slot(int slot) {
@@ -315,19 +296,19 @@ std::optional<CudaDeviceRunner::CollectedBatch> CudaDeviceRunner::collect_slot(i
     s.key.reset();
     s.busy = false;
 
-    u32 n = std::min(s.h_matches->count, MAX_MATCHES);
-    if (n > 0) {
-        batch.matched_timestamps.reserve(n);
-        for (u32 i = 0; i < n; i++) {
-            u32 off = s.h_matches->offsets[i];
-            if (off < s.total_offsets)
-                batch.matched_timestamps.push_back(s.base_time - off);
-        }
-        // Sort descending (newest timestamp first) & deduplicate
-        std::sort(batch.matched_timestamps.begin(), batch.matched_timestamps.end(), std::greater<u32>());
-        batch.matched_timestamps.erase(
-            std::unique(batch.matched_timestamps.begin(), batch.matched_timestamps.end()),
-            batch.matched_timestamps.end());
-    }
+    batch.matched_timestamps =
+        collect_matched_timestamps(*s.h_matches, s.base_time, s.total_offsets);
     return batch;
 }
+
+const GpuBackendPluginV1 &gpg_filter_plugin_cuda() {
+    static const GpuBackendPluginV1 plugin{GPG_FILTER_PLUGIN_ABI_VERSION, "cuda",
+                                           &list_cuda_devices, &create_cuda_runner};
+    return plugin;
+}
+
+#if defined(GPG_FILTER_PLUGIN) && GPG_FILTER_PLUGIN
+extern "C" GPG_FILTER_PLUGIN_EXPORT const GpuBackendPluginV1 *gpg_filter_backend_v1() {
+    return &gpg_filter_plugin_cuda();
+}
+#endif

@@ -116,6 +116,17 @@ public:
     bool set_primary_metadata(const V6PrimaryMetadata &metadata);
     const V6PrimaryMetadata &primary_metadata() const { return primary_metadata_; }
 
+    // One row of the algorithm catalog shown by --list-algorithms. Derived from the same
+    // alias table that normalizes user input, so the listing cannot drift from the parser.
+    struct AlgorithmInfo {
+        std::string canonical;
+        std::string aliases;   // comma-separated alternative spellings (may be empty)
+        uint8_t key_version = 4;
+        uint32_t hash_chunks = 0; // SHA-1 chunks (v4) or SHA-256 blocks (v5/v6)
+        bool encryption = false;  // ECDH/X25519/X448 encryption subkey
+    };
+    static std::vector<AlgorithmInfo> algorithm_catalog();
+
     // Algorithm metadata helpers (case-insensitive, ignores '-' and '_').
     static std::string normalize_algorithm(const std::string &algorithm);
     static bool is_supported_algorithm(const std::string &algorithm);

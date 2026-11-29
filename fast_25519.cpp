@@ -6,13 +6,24 @@
 #include <stdexcept>
 #include <gcrypt.h>
 
-#if defined(__linux__)
-#include <sys/random.h>
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
-#include <stdlib.h>
-#endif
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#  include <bcrypt.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#  if defined(__linux__)
+#    include <sys/random.h>
+#  elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+#    include <stdlib.h>
+#  endif
+#endif
 
 namespace fast25519 {
 
@@ -291,14 +302,25 @@ void fill_random_bytes(uint8_t *dst, size_t n) {
     struct ThreadRngBuf {
         uint8_t buf[4096];
         size_t pos = sizeof(buf);
-        int urandom_fd = -1;
+#if !defined(_WIN32)
+        int urandom_fd = -1; // POSIX fallback when getrandom()/arc4random_buf() are unavailable
+#endif
         ~ThreadRngBuf() {
             volatile unsigned char *p = reinterpret_cast<volatile unsigned char *>(buf);
             for (size_t i = 0; i < sizeof(buf); i++) p[i] = 0;
+#if !defined(_WIN32)
             if (urandom_fd >= 0) ::close(urandom_fd);
+#endif
         }
         void refill() {
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+#if defined(_WIN32)
+            // BCryptGenRandom writes the whole buffer or fails; no partial-fill retry is needed.
+            if (BCryptGenRandom(nullptr, buf, static_cast<ULONG>(sizeof(buf)),
+                                BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+                throw std::runtime_error("BCryptGenRandom failed");
+            pos = 0;
+            return;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
             arc4random_buf(buf, sizeof(buf));
             pos = 0;
             return;

@@ -27,11 +27,7 @@ const char *cuGetErrorName_wrapper(CUresult err);
 // Fingerprint words remain in registers until a match is found.
 class CudaDeviceRunner final : public GpuDeviceRunner {
 public:
-    struct MatchBuffer {
-        u32 count;
-        u32 offsets[MAX_MATCHES];
-    };
-
+    using MatchBuffer = GpuMatchBuffer;
     using CollectedBatch = GpuDeviceRunner::CollectedBatch;
 
     CudaDeviceRunner(int device_ordinal,

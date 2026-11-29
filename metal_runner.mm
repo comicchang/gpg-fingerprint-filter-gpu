@@ -31,15 +31,7 @@ struct DispatchParams {
     u32 total_offsets;
 };
 
-// Buffer 2 layout, must match struct MatchBuffer in the generated MSL.
-struct MatchBuffer {
-    u32 count;
-    u32 offsets[GpuDeviceRunner::MAX_MATCHES];
-};
-
 static_assert(sizeof(DispatchParams) == 8, "DispatchParams must stay 8 bytes (MSL layout)");
-static_assert(offsetof(MatchBuffer, offsets) == 4 && sizeof(MatchBuffer) == 4 + 64 * 4,
-              "MatchBuffer must stay layout-identical to MSL atomic_uint count + uint offsets[64]");
 static_assert(offsetof(Sha1KeyPrecomp, c0) == sizeof(u32),
               "the MSL KernelJobArgs starts at the c0 member");
 static_assert(offsetof(Sha1KeyPrecomp, extra) - offsetof(Sha1KeyPrecomp, c0) ==
@@ -57,9 +49,7 @@ std::string ns_error(NSError *err) {
 
 } // namespace
 
-const char *compiled_gpu_backend() { return "metal"; }
-
-std::vector<GpuDeviceInfo> list_gpu_devices() {
+std::vector<GpuDeviceInfo> list_metal_devices() {
     std::vector<GpuDeviceInfo> devs;
     @autoreleasepool {
         NSArray<id<MTLDevice>> *mtl_devs = MTLCopyAllDevices();
@@ -71,7 +61,7 @@ std::vector<GpuDeviceInfo> list_gpu_devices() {
             id<MTLDevice> dev = mtl_devs[i];
             GpuDeviceInfo info;
             info.ordinal = static_cast<int>(i);
-            info.backend = compiled_gpu_backend();
+            info.backend = "metal";
             info.name = [dev.name UTF8String];
             info.detail = "Apple GPU, " + std::to_string([dev maxThreadsPerThreadgroup].width) +
                           " max threads/group, " +
@@ -151,7 +141,7 @@ MetalDeviceRunner::MetalDeviceRunner(int device_ordinal, u32 time_offset, u32 th
         }
 
         info_.ordinal = device_ordinal;
-        info_.backend = compiled_gpu_backend();
+        info_.backend = "metal";
         info_.name = [device_.name UTF8String];
         const NSUInteger max_tpg = [device_ maxThreadsPerThreadgroup].width;
         info_.detail = "Apple GPU, " + std::to_string(max_tpg) + " max threads/group, " +
@@ -173,13 +163,13 @@ MetalDeviceRunner::MetalDeviceRunner(int device_ordinal, u32 time_offset, u32 th
             PipelineSlot &s = slots_[i];
             s.job_buf = [device_ newBufferWithLength:job_size
                                              options:MTLResourceStorageModeShared];
-            s.out_buf = [device_ newBufferWithLength:sizeof(MatchBuffer)
+            s.out_buf = [device_ newBufferWithLength:sizeof(GpuMatchBuffer)
                                              options:MTLResourceStorageModeShared];
             s.queue = [device_ newCommandQueue];
             if (!s.job_buf || !s.out_buf || !s.queue)
                 throw std::runtime_error("failed to allocate Metal pipeline slot resources");
             std::memset([s.job_buf contents], 0, job_size);
-            std::memset([s.out_buf contents], 0, sizeof(MatchBuffer));
+            std::memset([s.out_buf contents], 0, sizeof(GpuMatchBuffer));
         }
     }
 }
@@ -243,40 +233,20 @@ void MetalDeviceRunner::submit_async(int slot, GPGKey &&key, u32 base_time) {
     DIE_ON_ERR(!s.busy);
 
     // Prevent timestamp underflow below 0 (UNIX epoch 1970)
-    u32 effective_offsets = std::min(time_offset_, base_time);
-    if (effective_offsets == 0)
-        effective_offsets = 1;
-
-    // v4 preimages are 0x99-tagged (SHA-1); v5 (LibrePGP, 0x9A) and v6 (RFC 9580, 0x9B)
-    // preimages are SHA-256. Mismatches would silently hash with the wrong algorithm.
-    const auto packet = key.load_fpr_hash_packet();
-    DIE_ON_ERR(!packet.empty());
-    DIE_ON_ERR((packet[0] == 0x9A || packet[0] == 0x9B) == pattern_.sha256);
-
-    u32 chunks = 0;
-    size_t payload_bytes = 0;
-    if (pattern_.sha256) {
-        const Sha256SearchJob job = build_sha256_search_block(packet);
-        chunks = job.n_blocks;
-        payload_bytes = sizeof(job);
-        std::memcpy([s.job_buf contents], &job, sizeof(job));
-    } else {
-        const Sha1KeyPrecomp precomp = build_sha1_precomp(packet);
-        chunks = precomp.n_chunk;
-        payload_bytes = sizeof(precomp.c0) + (chunks - 1) * sizeof(precomp.extra[0]);
-        DIE_ON_ERR(payload_bytes <= [s.job_buf length]);
-        std::memcpy([s.job_buf contents], &precomp.c0, payload_bytes);
-    }
+    const PreparedSearchJob job = prepare_search_job(key, pattern_, base_time, time_offset_);
+    const u32 chunks = job.n_chunk;
+    const size_t payload_bytes = job.payload_bytes();
     DIE_ON_ERR(payload_bytes <= [s.job_buf length]);
+    std::memcpy([s.job_buf contents], job.payload(), payload_bytes);
 
     ensure_kernel_compiled(chunks);
     id<MTLComputePipelineState> pso = kernel_cache_.at(chunks);
 
     // Zero the match ring buffer count before the dispatch.
-    std::memset([s.out_buf contents], 0, sizeof(MatchBuffer));
+    std::memset([s.out_buf contents], 0, sizeof(GpuMatchBuffer));
 
     @autoreleasepool {
-        const DispatchParams params{base_time, effective_offsets};
+        const DispatchParams params{base_time, job.total_offsets};
         id<MTLCommandBuffer> cmd = [s.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         [enc setComputePipelineState:pso];
@@ -289,7 +259,7 @@ void MetalDeviceRunner::submit_async(int slot, GPGKey &&key, u32 base_time) {
 
         s.key.emplace(std::move(key));
         s.base_time = base_time;
-        s.total_offsets = effective_offsets;
+        s.total_offsets = job.total_offsets;
         s.cmd_buf = cmd;
         s.busy = true;
 
@@ -314,20 +284,8 @@ std::optional<MetalDeviceRunner::CollectedBatch> MetalDeviceRunner::collect_slot
     }
 
     CollectedBatch batch{std::move(*s.key), {}, s.total_offsets};
-    const MatchBuffer *mb = static_cast<const MatchBuffer *>([s.out_buf contents]);
-    const u32 n = std::min(mb->count, MAX_MATCHES);
-    batch.matched_timestamps.reserve(n);
-    for (u32 i = 0; i < n; i++) {
-        const u32 off = mb->offsets[i];
-        if (off < s.total_offsets)
-            batch.matched_timestamps.push_back(s.base_time - off);
-    }
-    // Sort descending (newest timestamp first) & deduplicate.
-    std::sort(batch.matched_timestamps.begin(), batch.matched_timestamps.end(),
-              std::greater<u32>());
-    batch.matched_timestamps.erase(
-        std::unique(batch.matched_timestamps.begin(), batch.matched_timestamps.end()),
-        batch.matched_timestamps.end());
+    const auto *mb = static_cast<const GpuMatchBuffer *>([s.out_buf contents]);
+    batch.matched_timestamps = collect_matched_timestamps(*mb, s.base_time, s.total_offsets);
 
     reset_slot(s);
     return batch;
@@ -335,10 +293,22 @@ std::optional<MetalDeviceRunner::CollectedBatch> MetalDeviceRunner::collect_slot
 
 } // namespace
 
-std::unique_ptr<GpuDeviceRunner> create_gpu_runner(int device_ordinal,
-                                                   u32 time_offset,
-                                                   u32 thread_per_block,
-                                                   const CompiledPattern &pattern) {
+std::unique_ptr<GpuDeviceRunner> create_metal_runner(int device_ordinal,
+                                                     u32 time_offset,
+                                                     u32 thread_per_block,
+                                                     const CompiledPattern &pattern) {
     return std::make_unique<MetalDeviceRunner>(device_ordinal, time_offset, thread_per_block,
                                                pattern);
 }
+
+const GpuBackendPluginV1 &gpg_filter_plugin_metal() {
+    static const GpuBackendPluginV1 plugin{GPG_FILTER_PLUGIN_ABI_VERSION, "metal",
+                                           &list_metal_devices, &create_metal_runner};
+    return plugin;
+}
+
+#if defined(GPG_FILTER_PLUGIN) && GPG_FILTER_PLUGIN
+extern "C" GPG_FILTER_PLUGIN_EXPORT const GpuBackendPluginV1 *gpg_filter_backend_v1() {
+    return &gpg_filter_plugin_metal();
+}
+#endif

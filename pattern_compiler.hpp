@@ -13,9 +13,14 @@
 enum class GpuBackendKind {
     Cuda,
     Metal,
+    OpenCl,
+    Hip,    // AMD ROCm/HIP: CUDA-shaped kernel without PTX, wave-wide __all() pruning
+    Vulkan, // GLSL 4.50 compute: std430 buffers + push constants, pure 32-bit grid-stride loop
 };
 
-const char *gpu_backend_name(GpuBackendKind backend);          // "cuda" / "metal"
+// "cuda" / "metal" / "opencl" / "hip" / "vulkan"
+const char *gpu_backend_name(GpuBackendKind backend);
+// Accepts the canonical names plus the aliases "rocm" (hip), "cl" (opencl) and "vk" (vulkan).
 GpuBackendKind gpu_backend_from_name(const std::string &name); // throws std::runtime_error
 
 struct PatternCompileOptions {
@@ -110,8 +115,11 @@ struct Sha256SearchJob {
 Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet);
 
 // Emits the SWAR pattern predicates (check_h4 / check_full) in the requested kernel dialect:
-//   CUDA : __device__ __forceinline__
-//   Metal: static inline (MSL, uses metal_stdlib / `using namespace metal;` at kernel scope)
+//   CUDA  : __device__ __forceinline__
+//   HIP   : __device__ __forceinline__ (same GNU-style qualifiers as CUDA)
+//   Metal : static inline (MSL, uses metal_stdlib / `using namespace metal;` at kernel scope)
+//   OpenCL: static inline (OpenCL C, C99 linkage rules)
+//   Vulkan: plain functions (GLSL 4.50 has no linkage qualifiers and no (void) casts)
 std::string generate_match_functions(GpuBackendKind backend, const CompiledPattern &compiled);
 
 // Generates the complete fused kernel source specialized for `n_chunk` and `compiled` in the
@@ -128,11 +136,17 @@ std::string generate_match_functions(GpuBackendKind backend, const CompiledPatte
 //   - 2-way ILP per thread (feeds Ampere sm_86 & Blackwell sm_120 dual/unified INT32 pipes)
 //   - Precomputed Chunk 0 Round 0 + GF(2) Wbase[16..40] + constant extra-chunk WK[0..79]
 //   - CUDA: inline PTX LOP3.B32 & funnel-shift SHF; Metal: MSL rotate() + boolean logic
-//   - Automatic Round-75 Early-Exit with warp __all_sync / simd_all pruning when
+//   - HIP: no PTX; plain shift/bitwise forms that clang lowers to v_lshlrev_b32/v_alignbit_b32
+//     and v_lop3_32, with `loop_end` rounded to 128 so wave32 and wave64 stay converged
+//   - Automatic Round-75 Early-Exit with warp __all_sync / __all / simd_all pruning when
 //     can_early_exit_r75 == true
 //   - SHA-256: 1 or 2 padded blocks with chaining state carried across them, static 64
 //     rounds per block, candidate timestamp split across W1/W2 of block 0
 //   - SWAR 32-bit bitwise pattern matching + atomic match ring buffer (no data race)
+//   - Vulkan: GLSL 4.50 (`#version 450`), std430 storage buffers + 8-byte push constants,
+//     `layout(local_size_x_id = 0)` specialization constant for the workgroup size, flat
+//     `u32 w[32]` SHA-256 padding, and a pure 32-bit overflow-guarded grid-stride loop
+//     (no GL_EXT_shader_explicit_arithmetic_types_int64 dependency)
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
                                   const CompiledPattern &compiled);
 
