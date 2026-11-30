@@ -8,6 +8,22 @@ Why 200M timestamps: the old two-stage kernel allocates about 20 bytes per times
 
 Labels: **MEASURED** = timed on the T4 in this run; **MODEL** = calibrated from the measured endpoints and the source-level instruction/bandwidth model; **INFERENCE** = cross-hardware estimate.
 
+## 0. Final-version summary
+
+Final defaults: fused SHA-1 kernel, warp-ballot Round-75 early exit (`auto`: ON for ed25519, OFF for cv25519), one pipeline slot, LOP3 and funnel-shift codegen.
+
+| Change | Measured effect on T4 | Evidence |
+|---|---:|---|
+| One slot vs two | **+2.9%** (ed25519 and cv25519) | §2.2 |
+| LOP3 enabled (vs disabled) | **+8.7%** | §2.3.1 |
+| Funnel shift enabled (vs disabled) | **+10.9%** | §2.3.1 |
+| Both LOP3 + funnel enabled (vs both disabled) | **+13.6%** | §2.3.1 |
+| Warp-ballot Round-75 (vs off, ed25519) | **+10.5%** | §2.3.2 |
+| Thread-level guard (vs warp, ed25519) | **-6.1%** (not adopted) | §2.3.2 |
+| V0 `740efd8` → final default | **≈1.86x** (3.546 → 6.6 GH/s) | §1, §2.2 |
+
+The isolated percentages overlap and must not be added. Absolute T4 values drift a few percent between sessions; the estimates below use a conservative **6.6 GH/s** final-version baseline.
+
 ## 1. Measured endpoint
 
 | Algorithm | V0 `740efd8` | V5 current | Total speedup |
@@ -24,7 +40,7 @@ Raw medians:
 
 ## 2. Ablation attribution
 
-The current repository does not expose per-optimization build switches. We measured the early-exit toggle by patching `pattern_compiler.cpp` (`can_early_exit_r75 = false`) and rebuilt once; the remaining intermediate rows are model-calibrated to the measured V0/V5 endpoints. The single-slot build was attempted but aborts with `assertion slot >= 0 && slot < NUM_SLOTS failed`, so the dual-stream contribution is not isolated.
+At the time of the V0/V5 endpoint measurement, the repository exposed only the early-exit toggle; it was measured by patching `pattern_compiler.cpp` (`can_early_exit_r75 = false`) and rebuilding once. The remaining intermediate rows below are model-calibrated to the measured V0/V5 endpoints. The earlier single-slot attempt aborted with `assertion slot >= 0 && slot < NUM_SLOTS failed`; that assertion was fixed and the later `--slots=1|2` run is measured in §2.2. LOP3/funnel are separately measured in §2.3.1; the "V4" row mixes them with 2-way ILP and is therefore still a model, not an isolated measurement.
 
 | Step | Change | ed25519 factor | ed25519 GH/s | cv25519 factor | cv25519 GH/s | Basis |
 |---|---|---:|---:|---:|---:|---|
@@ -145,32 +161,42 @@ policy (warp on for ed25519, off for cv25519) stays unchanged; `thread` remains 
 experiment. Raw samples are in
 [`bench/results/t4-early-exit-ablation-20261201.json`](../bench/results/t4-early-exit-ablation-20261201.json).
 
-## 3. Common gaming GPU estimate
+## 3. Final-version GPU estimates
 
-Model: scale the measured T4 6.82 GH/s by `SMs or CUs × boost clock × INT32 units per SM/CU`, normalized to T4 (40 × 1.59 GHz × 64). AMD rows use a 0.85 efficiency factor. Ranges are roughly ±25%. These are **INFERENCE**, not measurements.
+Model: scale the measured final T4 **6.6 GH/s** by `SMs or CUs × boost clock × INT32 units per SM/CU`, normalized to T4 (40 × 1.59 GHz × 64). RTX 5090 uses 128 INT32 units/SM; other NVIDIA rows use 64. AMD rows use a 0.85 efficiency factor. Ranges are roughly ±25%. These are **INFERENCE**, not measurements. ETA is the expected time for one 64-bit suffix match (`2^64` hashes).
 
-| GPU | SMs/CUs | Boost GHz | Est. ed25519 GH/s | 64-bit fingerprint ETA (expected) |
+| GPU | SMs/CUs | Boost GHz | Est. ed25519 GH/s | 64-bit ETA (expected) |
 |---|---:|---:|---:|---:|
-| Tesla T4 (measured) | 40 | 1.59 | **6.82** | 31,300 days (~86 years) |
-| GTX 1650 | 14 | 1.665 | ~2.5 | 85,400 days (~234 years) |
-| GTX 1660 Super | 22 | 1.785 | ~4.2 | 50,700 days (~139 years) |
-| RTX 2060 | 30 | 1.68 | ~5.4 | 39,500 days (~108 years) |
-| RTX 3060 | 28 | 1.78 | ~5.3 | 39,900 days (~109 years) |
-| RTX 3060 Ti | 38 | 1.665 | ~6.8 | 31,500 days (~86 years) |
-| RTX 3070 | 46 | 1.725 | ~8.5 | 25,100 days (~69 years) |
-| RTX 3080 | 68 | 1.71 | ~12.5 | 17,100 days (~47 years) |
-| RTX 4060 | 24 | 2.46 | ~6.3 | 33,700 days (~92 years) |
-| RTX 4060 Ti | 34 | 2.535 | ~9.2 | 23,100 days (~63 years) |
-| RTX 4070 | 46 | 2.475 | ~12.2 | 17,500 days (~48 years) |
-| RTX 4080 | 76 | 2.505 | ~20.4 | 10,460 days (~29 years) |
-| RTX 4090 | 128 | 2.52 | ~34.6 | 6,170 days (~17 years) |
-| RTX 5090 | 170 | 2.4 | ~87.5 | 2,440 days (~6.7 years) |
-| RX 6600 | 28 | 2.49 | ~6.4 | 33,600 days (~92 years) |
-| RX 6700 XT | 40 | 2.58 | ~9.4 | 22,700 days (~62 years) |
-| RX 7800 XT | 60 | 2.43 | ~13.3 | 16,100 days (~44 years) |
-| RX 7900 XTX | 96 | 2.5 | ~21.9 | 9,760 days (~27 years) |
+| Tesla T4 (measured) | 40 | 1.59 | **6.6** | 32,300 days (~88 years) |
+| GTX 1650 | 14 | 1.665 | ~2.4 | 88,200 days (~242 years) |
+| GTX 1660 Super | 22 | 1.785 | ~4.1 | 52,500 days (~144 years) |
+| RTX 2060 | 30 | 1.68 | ~5.2 | 40,800 days (~112 years) |
+| RTX 3050 | 20 | 1.78 | ~3.7 | 57,700 days (~158 years) |
+| RTX 3060 | 28 | 1.78 | ~5.2 | 41,100 days (~112 years) |
+| RTX 3060 Ti | 38 | 1.665 | ~6.6 | 32,300 days (~89 years) |
+| RTX 3070 | 46 | 1.725 | ~8.2 | 26,000 days (~71 years) |
+| RTX 3070 Ti | 48 | 1.77 | ~8.8 | 24,300 days (~66 years) |
+| RTX 3080 | 68 | 1.71 | ~12.1 | 17,600 days (~48 years) |
+| RTX 3080 Ti | 80 | 1.665 | ~13.8 | 15,500 days (~42 years) |
+| RTX 3090 | 82 | 1.695 | ~14.4 | 14,800 days (~41 years) |
+| RTX 4060 | 24 | 2.46 | ~6.1 | 35,000 days (~96 years) |
+| RTX 4060 Ti | 34 | 2.535 | ~8.9 | 24,000 days (~66 years) |
+| RTX 4070 | 46 | 2.475 | ~11.8 | 18,100 days (~50 years) |
+| RTX 4070 Super | 56 | 2.475 | ~14.4 | 14,800 days (~41 years) |
+| RTX 4070 Ti | 60 | 2.61 | ~16.3 | 13,100 days (~36 years) |
+| RTX 4070 Ti Super | 66 | 2.61 | ~17.9 | 11,900 days (~33 years) |
+| RTX 4080 | 76 | 2.505 | ~19.8 | 10,800 days (~30 years) |
+| RTX 4080 Super | 80 | 2.55 | ~21.2 | 10,100 days (~28 years) |
+| RTX 4090 | 128 | 2.52 | ~33.5 | 6,370 days (~17 years) |
+| RTX 5090 | 170 | 2.4 | ~84.7 | 2,520 days (~7 years) |
+| RX 6600 | 28 | 2.49 | ~6.1 | 35,000 days (~96 years) |
+| RX 6700 XT | 40 | 2.58 | ~9.1 | 23,500 days (~64 years) |
+| RX 7600 | 32 | 2.25 | ~6.4 | 33,400 days (~91 years) |
+| RX 7700 XT | 54 | 2.17 | ~10.3 | 20,700 days (~57 years) |
+| RX 7800 XT | 60 | 2.43 | ~12.9 | 16,600 days (~45 years) |
+| RX 7900 XTX | 96 | 2.5 | ~21.2 | 10,100 days (~28 years) |
 
-The list follows the common models in the Steam Hardware Survey; percentages are omitted because they change monthly. Use the GH/s column, not the model name, for planning.
+The list follows common current/previous-generation models; percentages are omitted because they change monthly. Use the GH/s column, not the model name, for planning.
 
 ## 4. 16-digit fingerprint ETA
 
@@ -183,12 +209,12 @@ Expected time at a constant hash rate (no keygen or match overhead):
 
 | GPU / rate | 16 hex (64-bit) | 16 decimal (53-bit) |
 |---|---:|---:|
-| T4 6.82 GH/s | 31,300 days (~86 years) | 17.0 days |
-| RTX 3060 ~5.3 GH/s | 39,900 days (~109 years) | 21.8 days |
-| RTX 3080 ~12.5 GH/s | 17,100 days (~47 years) | 9.3 days |
-| RTX 4070 ~12.2 GH/s | 17,500 days (~48 years) | 9.5 days |
-| RTX 4090 ~34.6 GH/s | 6,170 days (~17 years) | 3.4 days |
-| RTX 5090 ~87.5 GH/s | 2,440 days (~6.7 years) | 1.3 days |
+| T4 6.6 GH/s | 32,300 days (~88 years) | 18 days |
+| RTX 3060 ~5.2 GH/s | 41,100 days (~112 years) | 22 days |
+| RTX 3080 ~12.1 GH/s | 17,600 days (~48 years) | 9.6 days |
+| RTX 4070 ~11.8 GH/s | 18,100 days (~50 years) | 9.8 days |
+| RTX 4090 ~33.5 GH/s | 6,370 days (~17 years) | 3.4 days |
+| RTX 5090 ~84.7 GH/s | 2,520 days (~7 years) | 1.4 days |
 
 `2^64 / (GH/s × 1e9) / 86400` gives days. The **expected** (mean) time is used; the median is `ln(2) = 0.693x` of the mean. Real runs are slower because key generation, timestamp-window resets and match verification add overhead.
 
@@ -197,7 +223,7 @@ Expected time at a constant hash rate (no keygen or match overhead):
 The hash search runs on the GPU. A gaming CPU only feeds key generation:
 
 - The repository's fast Ed25519 keygen is about 8.4 microseconds per key on an Apple M4 Pro (single thread).
-- With a 180-day window (15.5M timestamps) at 7 GH/s, the GPU needs about 450 keys/s; any modern 4-6 core CPU is far above that.
+- With a 180-day window (15.5M timestamps) at 6.6 GH/s, the GPU needs about 430 keys/s; any modern 4-6 core CPU is far above that.
 - If you force `--backend cpu`, the CPU hashes at roughly 50-150 MH/s on a modern 8-core, so a 64-bit fingerprint is effectively out of reach (thousands of years). Use the GPU backend for vanity search.
 
 ## 6. Reproduce
