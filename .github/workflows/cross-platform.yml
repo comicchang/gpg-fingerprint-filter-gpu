@@ -34,35 +34,19 @@ jobs:
           sudo apt-get install -y libgcrypt20-dev ocl-icd-opencl-dev libvulkan-dev glslang-tools
 
       - name: Install dependencies (macOS)
-        id: deps_macos
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          if ! brew install libgcrypt glslang; then
-            echo "::warning::brew could not install libgcrypt/glslang; skipping the CMake build and ctest on macOS."
-            echo "libgcrypt is a hard build dependency (gpg_helper.cpp includes gcrypt.h)."
-            echo "Install it with 'brew install libgcrypt' and rerun."
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          brew install libgcrypt glslang
           echo "PKG_CONFIG_PATH=$(brew --prefix libgcrypt)/lib/pkgconfig" >> "$GITHUB_ENV"
-          echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies (Windows)
-        id: deps_windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libgcrypt:x64-windows
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::warning::vcpkg could not install libgcrypt; skipping the CMake build and ctest on Windows."
-            Write-Host "libgcrypt is a hard build dependency (gpg_helper.cpp includes gcrypt.h)."
-            Write-Host "Install it with 'vcpkg install libgcrypt:x64-windows' and rerun."
-            "available=false" >> $env:GITHUB_OUTPUT
-            exit 0
-          }
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install libgcrypt failed" }
           "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
-          "available=true" >> $env:GITHUB_OUTPUT
 
       - name: Configure (Linux)
         if: runner.os == 'Linux'
@@ -71,7 +55,7 @@ jobs:
           -DENABLE_OPENCL=ON -DENABLE_CUDA=OFF -DENABLE_HIP=OFF -DENABLE_METAL=OFF
 
       - name: Configure (macOS)
-        if: runner.os == 'macOS' && steps.deps_macos.outputs.available == 'true'
+        if: runner.os == 'macOS'
         shell: bash
         run: >-
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -79,7 +63,7 @@ jobs:
           -DENABLE_OPENCL=OFF -DENABLE_CUDA=OFF -DENABLE_HIP=OFF -DENABLE_VULKAN=OFF
 
       - name: Configure (Windows)
-        if: runner.os == 'Windows' && steps.deps_windows.outputs.available == 'true'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: >-
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -88,21 +72,7 @@ jobs:
           -DENABLE_OPENCL=OFF -DENABLE_CUDA=OFF -DENABLE_HIP=OFF -DENABLE_METAL=OFF -DENABLE_VULKAN=OFF
 
       - name: Build
-        if: >-
-          runner.os == 'Linux' ||
-          (runner.os == 'macOS' && steps.deps_macos.outputs.available == 'true') ||
-          (runner.os == 'Windows' && steps.deps_windows.outputs.available == 'true')
         run: cmake --build build --config Release --parallel
 
       - name: Test
-        if: >-
-          runner.os == 'Linux' ||
-          (runner.os == 'macOS' && steps.deps_macos.outputs.available == 'true') ||
-          (runner.os == 'Windows' && steps.deps_windows.outputs.available == 'true')
         run: ctest --test-dir build -C Release --output-on-failure
-
-      - name: Report skipped platform
-        if: >-
-          (runner.os == 'macOS' && steps.deps_macos.outputs.available == 'false') ||
-          (runner.os == 'Windows' && steps.deps_windows.outputs.available == 'false')
-        run: echo "::notice::Build and tests were skipped because libgcrypt could not be installed on this runner; see the dependency step warning above."

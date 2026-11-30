@@ -206,11 +206,21 @@ if(ENABLE_METAL)
 endif()
 
 if(ENABLE_OPENCL)
-    set(OPENCL_LIBS ${OPENCL_LIBRARY})
-    if(NOT APPLE)
-        set(OPENCL_LIBS OpenCL::OpenCL)
+    if(APPLE)
+        # Explicit -DENABLE_OPENCL=ON skips auto-detection, so resolve the framework here.
+        find_library(OPENCL_LIBRARY OpenCL REQUIRED)
+        set(OPENCL_LIBS ${OPENCL_LIBRARY})
+        set(OPENCL_INCLUDE_DIRS "")
+    else()
+        # FindOpenCL may provide OpenCL::OpenCL only in newer CMake versions; use the
+        # documented variables so a CMake upgrade cannot break configuration.
+        find_package(OpenCL REQUIRED)
+        set(OPENCL_LIBS ${OpenCL_LIBRARIES})
+        set(OPENCL_INCLUDE_DIRS ${OpenCL_INCLUDE_DIRS})
     endif()
-    gpg_add_backend(opencl opencl_runner.cpp LIBS ${OPENCL_LIBS})
+    gpg_add_backend(opencl opencl_runner.cpp
+                    INCLUDE_DIRS ${OPENCL_INCLUDE_DIRS}
+                    LIBS ${OPENCL_LIBS})
 endif()
 
 if(ENABLE_CUDA)

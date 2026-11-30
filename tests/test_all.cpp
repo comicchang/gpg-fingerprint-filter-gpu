@@ -957,7 +957,9 @@ void test_generated_opencl_kernel_on_cpu() {
 
 // OpenCL C built-ins emulated for the CPU shim.
 typedef unsigned int uint;
+#ifndef __linux__
 typedef unsigned long long ulong;
+#endif
 #define __kernel
 #define __global
 #define __constant
