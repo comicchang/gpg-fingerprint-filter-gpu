@@ -59,7 +59,9 @@ struct Config {
     uint64_t target_count = 1;         // 0 = unlimited
     bool distinct_vars = false;
     std::string early_exit = "auto"; // auto | on | off (Round-75 warp pruning)
-    int slots = 2;                   // 1 = single-stream, 2 = dual-stream pipeline
+    int slots = 1;                   // 1 = single-stream, 2 = dual-stream pipeline
+    bool disable_lop3 = false;       // CUDA source ablation: boolean forms instead of LOP3 PTX
+    bool disable_funnel = false;     // CUDA source ablation: shifts instead of __funnelshift_l
     bool dry_run = false;
     bool dump_kernel = false;
     bool device_info = false;
@@ -308,7 +310,9 @@ void print_help() {
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
     printf("      --early-exit <auto|on|off>\n");
     printf("                                Round-75 warp pruning [default: auto; off for cv25519]\n");
-    printf("      --slots <1|2>             Pipeline slots: 1 = single-stream, 2 = dual-stream [default: 2]\n");
+    printf("      --slots <1|2>             Pipeline slots: 1 = single-stream, 2 = dual-stream [default: 1]\n");
+    printf("      --disable-lop3            CUDA ablation: boolean logic instead of LOP3 PTX\n");
+    printf("      --disable-funnel          CUDA ablation: plain shifts instead of __funnelshift_l\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
     printf("  -h, --help                    Show this help message\n");
@@ -514,6 +518,8 @@ static int run_search(const Config &conf) {
     popts.distinct_vars = conf.distinct_vars;
     popts.sha256 = GPGKey::is_sha256_algorithm(conf.algorithm);
     popts.early_exit_r75 = early_exit_enabled;
+    popts.disable_lop3 = conf.disable_lop3;
+    popts.disable_funnel = conf.disable_funnel;
     CompiledPattern compiled = compile_pattern_spec(pattern_str, popts);
 
     // Kernel dialect used by --dump-kernel/--dry-run. The CPU backend has no kernel dialect at
@@ -693,6 +699,7 @@ static int run_search(const Config &conf) {
             };
 
             const int pipeline_slots = conf.slots;
+            // T4 measurement: one slot beats two slightly (keygen is not the bottleneck there).
             // Prime the pipeline (one or two slots in flight).
             for (int slot = 0; slot < pipeline_slots; slot++) {
                 if (g_stop_signal || stop_all.load(std::memory_order_relaxed)) break;
@@ -921,6 +928,12 @@ int main(int argc, char *argv[]) {
                     throw CliUsageError("--slots must be in [1, " +
                                         std::to_string(GpuDeviceRunner::NUM_SLOTS) + "]");
                 conf.slots = static_cast<int>(slots);
+            } else if (arg == "--disable-lop3") {
+                reject_inline();
+                conf.disable_lop3 = true;
+            } else if (arg == "--disable-funnel") {
+                reject_inline();
+                conf.disable_funnel = true;
             } else if (arg == "--dry-run") {
                 reject_inline();
                 conf.dry_run = true;

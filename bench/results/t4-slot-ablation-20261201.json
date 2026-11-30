@@ -1,0 +1,43 @@
+{
+  "date": "2026-12-01",
+  "hardware": {
+    "gpu": "Tesla T4",
+    "sms": 40,
+    "memory_gb": 16,
+    "compute_capability": "sm_75",
+    "cuda": "12.x",
+    "cpu_threads": 2
+  },
+  "search": {
+    "pattern": "deadbeefdeadbeef",
+    "bits": 64,
+    "base_time": 4102444800,
+    "window": 200000000,
+    "block": 256,
+    "seconds_per_run": 12,
+    "runs": 3
+  },
+  "code_commit": "ac7402a",
+  "measured": {
+    "ed25519": {
+      "slots_1_ghs": [6.97, 6.85, 6.75],
+      "slots_2_ghs": [6.76, 6.66, 6.60]
+    },
+    "cv25519": {
+      "slots_1_ghs": [3.64, 3.51, 3.55],
+      "slots_2_ghs": [3.48, 3.45, 3.41]
+    }
+  },
+  "medians": {
+    "ed25519_slots_1_ghs": 6.85,
+    "ed25519_slots_2_ghs": 6.66,
+    "cv25519_slots_1_ghs": 3.55,
+    "cv25519_slots_2_ghs": 3.45
+  },
+  "slot_1_vs_2": {
+    "ed25519": 1.0285,
+    "cv25519": 1.0290
+  },
+  "conclusion": "On the T4, one slot is slightly faster than two for both algorithms; key generation is not the bottleneck on this 2-vCPU runner. The default was changed to one slot; --slots=2 remains available for devices where the key generator is the bottleneck.",
+  "basis": "MEASURED"
+}

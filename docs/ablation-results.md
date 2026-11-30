@@ -33,8 +33,8 @@ The current repository does not expose per-optimization build switches. We measu
 | V2 | GF(2) schedule precompute / fixed WK | 1.15x | 6.12 | 1.15x | 3.30 | MODEL |
 | V3 | round-75 early exit | 1.01x | 6.18 | 0.94x | 3.11 | MEASURED factor |
 | V4 | LOP3 / funnel shift / 2-way ILP | 1.08x | 6.67 | 1.08x | 3.36 | MODEL |
-| V5 | dual stream / async keygen | 1.02x | 6.80 | 1.02x | 3.43 | ASSUMED (single-slot build invalid) |
-| V5 measured | — | — | **6.82** | — | **3.42** | MEASURED |
+| V5 | dual stream / async keygen | 1.02x | 6.80 | 1.02x | 3.43 | ASSUMED (superseded by §2.2) |
+| V5 measured | — | — | **6.82** | — | **3.42** | MEASURED (2 slots) |
 
 Percentage contribution per step (ed25519 / cv25519):
 
@@ -79,6 +79,36 @@ they are measured individually.
 `NUM_SLOTS` rotation was also fixed (`cur_slot = (cur_slot + 1) % NUM_SLOTS`), so a single-slot
 build no longer asserts at runtime; this makes the dual-stream contribution measurable in a
 future ablation.
+
+## 2.2 Follow-up: measured pipeline-slot ablation
+
+The previous V5 row assumed dual-stream was a +2% win. A fresh T4 run with the new runtime
+`--slots=1|2` switch shows the opposite: on this 2-vCPU runner, one slot is slightly faster.
+
+| Algorithm | 1 slot (GH/s) | 2 slots (GH/s) | 1-slot / 2-slot |
+|---|---:|---:|---:|
+| ed25519 | **6.85** | 6.66 | 1.029x |
+| cv25519 | **3.55** | 3.45 | 1.029x |
+
+Raw runs (GH/s):
+
+| Algorithm | Slots | Runs |
+|---|---|---:|
+| ed25519 | 1 | 6.97 / 6.85 / 6.75 |
+| ed25519 | 2 | 6.76 / 6.66 / 6.60 |
+| cv25519 | 1 | 3.64 / 3.51 / 3.55 |
+| cv25519 | 2 | 3.48 / 3.45 / 3.41 |
+
+The default is now **one slot**; `--slots=2` remains for deployments where CPU key generation is
+the bottleneck. This measurement is stored in
+[`bench/results/t4-slot-ablation-20261201.json`](../bench/results/t4-slot-ablation-20261201.json).
+
+## 2.3 CUDA code-generation ablation switches
+
+`--disable-lop3` and `--disable-funnel` switch the CUDA source generator between the inline-PTX
+LOP3/funnel-shift path and portable boolean/shift forms. They are compile-time source switches,
+so an A/B pair needs one NVRTC compile per variant, not separate kernels or binaries. They only
+affect the CUDA dialect; MSL/OpenCL/HIP/Vulkan already use portable forms and are unchanged.
 
 ## 3. Common gaming GPU estimate
 
@@ -161,4 +191,4 @@ cp -a /content/gpg-fingerprint-filter-gpu /content/ablate-noearly
 ./gpg-fingerprint-filter-gpu --early-exit=off --dry-run -a ed25519 'dead' # force OFF
 ```
 
-Caveats: T4 clocks and thermals varied by a few percent between runs; the early-exit cv25519 difference is consistent in sign across three runs but should be rechecked on a desktop GPU with locked clocks. The V1/V2/V4 rows are model estimates, not isolated builds. The single-slot experiment is invalid because the current pipeline asserts with `NUM_SLOTS=1`.
+Caveats: T4 clocks and thermals varied by a few percent between runs; the early-exit cv25519 difference is consistent in sign across three runs but should be rechecked on a desktop GPU with locked clocks. The V1/V2/V4 rows are model estimates, not isolated builds. The earlier single-slot assertion is fixed; §2.2 now replaces the dual-stream row with a measured 1-slot vs 2-slot result.

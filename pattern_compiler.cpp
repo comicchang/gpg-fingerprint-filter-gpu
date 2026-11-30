@@ -1248,6 +1248,8 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
         emit_match_functions(clause_codes, opts.sha256, dialect_of(GpuBackendKind::Cuda));
     result.can_early_exit_r75 =
         opts.early_exit_r75 && !opts.sha256 && all_clauses_have_h4_guard(clause_codes);
+    result.disable_lop3 = opts.disable_lop3;
+    result.disable_funnel = opts.disable_funnel;
 
     // Estimate overall hit probability using log1p/expm1 so patterns >= 53 bits (down to 2^-160/2^-256)
     // never suffer IEEE-754 catastrophic cancellation to 0.0.
@@ -2084,10 +2086,35 @@ typedef unsigned int u32;
 typedef unsigned long long u64;
 
 #ifndef CPU_SHIM_MODE
-__device__ __forceinline__ u32 rotl32(u32 x, u32 n) {
+)CUDA";
+        if (compiled.disable_funnel) {
+            ss << R"CUDA(__device__ __forceinline__ u32 rotl32(u32 x, u32 n) {
+    return (x << n) | (x >> (32u - n));
+}
+)CUDA";
+        } else {
+            ss << R"CUDA(__device__ __forceinline__ u32 rotl32(u32 x, u32 n) {
     return __funnelshift_l(x, x, n);
 }
+)CUDA";
+        }
+        if (compiled.disable_lop3) {
+            ss << R"CUDA(
+// Ablation: portable boolean forms instead of inline LOP3 PTX.
+__device__ __forceinline__ u32 lop3_ch(u32 b, u32 c, u32 d) {
+    return d ^ (b & (c ^ d));
+}
 
+__device__ __forceinline__ u32 lop3_xor3(u32 a, u32 b, u32 c) {
+    return a ^ b ^ c;
+}
+
+__device__ __forceinline__ u32 lop3_maj(u32 b, u32 c, u32 d) {
+    return (b & c) | (b & d) | (c & d);
+}
+)CUDA";
+        } else {
+            ss << R"CUDA(
 // Inline PTX LOP3.B32: 1-cycle arbitrary 3-input bitwise logic on Volta/Turing/Ampere/Ada/Blackwell
 __device__ __forceinline__ u32 lop3_ch(u32 b, u32 c, u32 d) {
     u32 r;
@@ -2106,6 +2133,9 @@ __device__ __forceinline__ u32 lop3_maj(u32 b, u32 c, u32 d) {
     asm("lop3.b32 %0, %1, %2, %3, 0xe8;" : "=r"(r) : "r"(b), "r"(c), "r"(d));
     return r;
 }
+)CUDA";
+        }
+        ss << R"CUDA(
 #endif
 
 // Warp/SIMD-group-wide convergence primitive used by the Round-75 Early-Exit.

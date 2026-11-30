@@ -29,6 +29,10 @@ struct PatternCompileOptions {
     // Allow the fused SHA-1 kernel to prune Rounds 76..79 after Round 75. Enabled by default for
     // eligible patterns; callers can disable it per algorithm or for ablation experiments.
     bool early_exit_r75 = true;
+    // CUDA-dialect ablation switches. They only affect generated CUDA source; other backends
+    // keep their native lowering. Defaults preserve the optimized path.
+    bool disable_lop3 = false;
+    bool disable_funnel = false;
 };
 
 // Represents one atomic anchored clause over the 40-nibble (160-bit) SHA-1 v4 or
@@ -66,6 +70,10 @@ struct CompiledPattern {
     // allowing the fused SHA-1 kernel to skip Rounds 76..79 via warp __all_sync pruning!
     // Always false for SHA-256 (v5/v6) patterns: SHA-256 has no Round-75 equivalent.
     bool can_early_exit_r75 = false;
+
+    // CUDA code-generation ablation switches copied from PatternCompileOptions.
+    bool disable_lop3 = false;
+    bool disable_funnel = false;
 
     // Estimated probability of a random fingerprint matching this pattern
     // (160-bit for v4 SHA-1, 256-bit for v5/v6 SHA-256).
