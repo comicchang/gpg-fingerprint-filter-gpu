@@ -110,6 +110,26 @@ LOP3/funnel-shift path and portable boolean/shift forms. They are compile-time s
 so an A/B pair needs one NVRTC compile per variant, not separate kernels or binaries. They only
 affect the CUDA dialect; MSL/OpenCL/HIP/Vulkan already use portable forms and are unchanged.
 
+`--early-exit=thread` emits a per-thread `if (!(passA || passB)) continue;` gate instead of the
+warp-wide `__all_sync` ballot. It is an ablation candidate, not the default; measure it before
+changing the `auto` policy.
+
+### 2.3.1 Measured LOP3 / funnel ablation
+
+Same T4 session, `--slots=1`, three 12-second runs per variant:
+
+| Variant | ed25519 GH/s | ed25519 vs default | cv25519 GH/s | cv25519 vs default |
+|---|---:|---:|---:|---:|
+| Default (LOP3 + funnel) | **6.85** | 1.000x | 3.28 | 1.000x |
+| `--disable-lop3` | 6.30 | 0.920x | 3.35 | 1.021x |
+| `--disable-funnel` | 6.18 | 0.902x | 3.30 | 1.006x |
+| both disabled | 6.03 | 0.880x | 3.28 | 1.000x |
+
+LOP3 and funnel shifts are a real win for ed25519 (up to ~12% when both are removed); the cv25519
+differences are within run-to-run noise. The optimized defaults stay. Raw samples are in
+[`bench/results/t4-codegen-ablation-20261201.json`](../bench/results/t4-codegen-ablation-20261201.json).
+Absolute values differ from §2.2 because that was a different T4 session.
+
 ## 3. Common gaming GPU estimate
 
 Model: scale the measured T4 6.82 GH/s by `SMs or CUs × boost clock × INT32 units per SM/CU`, normalized to T4 (40 × 1.59 GHz × 64). AMD rows use a 0.85 efficiency factor. Ranges are roughly ±25%. These are **INFERENCE**, not measurements.

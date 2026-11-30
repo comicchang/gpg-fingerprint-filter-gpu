@@ -308,8 +308,9 @@ void print_help() {
     printf("                                primary: cv448 to ed448, or x25519-v6 to ed25519-v6.\n");
     printf("                                Without it, these algorithms save raw secret-subkey packets.\n");
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
-    printf("      --early-exit <auto|on|off>\n");
-    printf("                                Round-75 warp pruning [default: auto; off for cv25519]\n");
+    printf("      --early-exit <auto|on|off|thread>\n");
+    printf("                                Round-75 pruning: warp ballot, forced off, or per-thread\n");
+    printf("                                [default: auto; off for cv25519]\n");
     printf("      --slots <1|2>             Pipeline slots: 1 = single-stream, 2 = dual-stream [default: 1]\n");
     printf("      --disable-lop3            CUDA ablation: boolean logic instead of LOP3 PTX\n");
     printf("      --disable-funnel          CUDA ablation: plain shifts instead of __funnelshift_l\n");
@@ -510,7 +511,7 @@ static int run_search(const Config &conf) {
 
     const std::string canonical_algo = GPGKey::normalize_algorithm(conf.algorithm);
     const bool auto_early_exit = canonical_algo != "cv25519";
-    const bool early_exit_enabled = conf.early_exit == "on"
+    const bool early_exit_enabled = conf.early_exit == "on" || conf.early_exit == "thread"
                                         ? true
                                         : (conf.early_exit == "off" ? false : auto_early_exit);
 
@@ -520,6 +521,7 @@ static int run_search(const Config &conf) {
     popts.early_exit_r75 = early_exit_enabled;
     popts.disable_lop3 = conf.disable_lop3;
     popts.disable_funnel = conf.disable_funnel;
+    popts.early_exit_thread = conf.early_exit == "thread";
     CompiledPattern compiled = compile_pattern_spec(pattern_str, popts);
 
     // Kernel dialect used by --dump-kernel/--dry-run. The CPU backend has no kernel dialect at
@@ -919,8 +921,8 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--early-exit") {
                 conf.early_exit = to_lower_ascii(value(arg));
                 if (conf.early_exit != "auto" && conf.early_exit != "on" &&
-                    conf.early_exit != "off")
-                    throw CliUsageError("--early-exit must be auto, on, or off (got '" +
+                    conf.early_exit != "off" && conf.early_exit != "thread")
+                    throw CliUsageError("--early-exit must be auto, on, off, or thread (got '" +
                                         conf.early_exit + "')");
             } else if (arg == "--slots") {
                 uint64_t slots = parse_strict_u64(value(arg), "--slots");

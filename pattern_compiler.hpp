@@ -33,6 +33,8 @@ struct PatternCompileOptions {
     // keep their native lowering. Defaults preserve the optimized path.
     bool disable_lop3 = false;
     bool disable_funnel = false;
+    // Use a per-thread candidate guard instead of a warp-wide ballot for Round-75 pruning.
+    bool early_exit_thread = false;
 };
 
 // Represents one atomic anchored clause over the 40-nibble (160-bit) SHA-1 v4 or
@@ -74,6 +76,7 @@ struct CompiledPattern {
     // CUDA code-generation ablation switches copied from PatternCompileOptions.
     bool disable_lop3 = false;
     bool disable_funnel = false;
+    bool early_exit_thread = false;
 
     // Estimated probability of a random fingerprint matching this pattern
     // (160-bit for v4 SHA-1, 256-bit for v5/v6 SHA-256).

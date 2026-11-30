@@ -1250,6 +1250,7 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
         opts.early_exit_r75 && !opts.sha256 && all_clauses_have_h4_guard(clause_codes);
     result.disable_lop3 = opts.disable_lop3;
     result.disable_funnel = opts.disable_funnel;
+    result.early_exit_thread = opts.early_exit_thread;
 
     // Estimate overall hit probability using log1p/expm1 so patterns >= 53 bits (down to 2^-160/2^-256)
     // never suffer IEEE-754 catastrophic cancellation to 0.0.
@@ -2277,6 +2278,15 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         return d.vulkan ? std::string("record_match(") + off + ")"
                         : std::string("record_match(out, ") + off + ")";
     };
+    // Emit the Round-75 candidate gate: a warp ballot or a per-thread branch. The latter does not
+    // require uniform warp trip counts and is the ablation alternative to the ballot path.
+    auto emit_early_exit_skip = [&](int indent) {
+        const std::string pad(static_cast<size_t>(indent), ' ');
+        if (compiled.early_exit_thread)
+            ss << pad << "if (!(passA || passB)) continue;\n";
+        else
+            ss << pad << "if (warp_all(!(passA || passB))) continue;\n";
+    };
 
     ss << R"K(
     // 2-way ILP grid-stride loop: each iteration evaluates two independent timestamps (offA, offB)
@@ -2413,7 +2423,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 
     if (n_extra == 0) {
         // Single-chunk algorithm (Ed25519!): apply Round-75 Early-Exit directly inside Chunk 0!
-        if (compiled.can_early_exit_r75 && d.ballot) {
+        if (compiled.can_early_exit_r75 && (d.ballot || compiled.early_exit_thread)) {
             ss << R"CUDA(
         // Rounds 60..75 (after Round 75, e_80 = rotl32(a_76, 30) is already finalized!)
         #pragma unroll
@@ -2428,10 +2438,10 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         const u32 h4B_early = rotl32(aB, 30) + SHA1_IV4;
         const bool passA = hasA && check_h4(h4A_early);
         const bool passB = hasB && check_h4(h4B_early);
-        if (warp_all(!(passA || passB)))
-            continue;
-
-        // Only warps with an h4 candidate finish Rounds 76..79!
+)CUDA";
+            emit_early_exit_skip(8);
+            ss << R"CUDA(
+        // Only lanes with an h4 candidate finish Rounds 76..79!
         #pragma unroll
         for (int i = 76; i < 80; i++) {
             u32 wiA = EXPAND_W(wA, i);
@@ -2523,7 +2533,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
            << "            #pragma unroll\n"
            << "            for (int i = 40; i < 60; i++) { u32 wk = " << last_wk("i")
            << "; RND2_2(wk, wk); }\n";
-        if (compiled.can_early_exit_r75 && d.ballot) {
+        if (compiled.can_early_exit_r75 && (d.ballot || compiled.early_exit_thread)) {
             ss << "\n            #pragma unroll\n"
                << "            for (int i = 60; i < 76; i++) { u32 wk = " << last_wk("i")
                << "; RND1_2(wk, wk); }\n"
@@ -2532,9 +2542,9 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
             const u32 h4B_early = rotl32(aB, 30) + h4B;
             const bool passA = hasA && check_h4(h4A_early);
             const bool passB = hasB && check_h4(h4B_early);
-            if (warp_all(!(passA || passB)))
-                continue;
-
+)CUDA";
+            emit_early_exit_skip(12);
+            ss << R"CUDA(
 )CUDA";
             ss << "            #pragma unroll\n"
                << "            for (int i = 76; i < 80; i++) { u32 wk = " << last_wk("i")

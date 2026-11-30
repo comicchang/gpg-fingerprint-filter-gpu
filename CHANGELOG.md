@@ -7,7 +7,7 @@ All notable changes to `gpg-fingerprint-filter-gpu` are documented in this file.
 ### Added
 - **Performance & Ablation**: T4 measured V0→V5 table, fusion/early-exit attribution, 64-bit ETA and common-GPU mapping in [`docs/ablation-results.md`](docs/ablation-results.md).
 - **Reproducible early-exit policy**: `--early-exit=auto|on|off`; `auto` keeps Round-75 pruning for ed25519 and disables it for cv25519 based on measured overhead. The single-slot slot-rotation assertion is fixed.
-- **Pipeline and CUDA ablation controls**: `--slots=1|2` isolates the dual-stream pipeline; a fresh T4 measurement showed one slot is ~2.9% faster, so one slot is the new default. `--disable-lop3` and `--disable-funnel` isolate the CUDA LOP3 and funnel-shift codegen paths.
+- **Pipeline and CUDA ablation controls**: `--slots=1|2` isolates the dual-stream pipeline; a fresh T4 measurement showed one slot is ~2.9% faster, so one slot is the new default. `--disable-lop3` and `--disable-funnel` isolate the CUDA LOP3 and funnel-shift codegen paths. `--early-exit=thread` uses a per-thread candidate branch instead of the warp ballot for Round-75 pruning.
 - **Windows CI**: the Windows matrix builds with MSYS2 MinGW64 + libgcrypt instead of the unsupported vcpkg `libgpg-error` MSVC triplet; the POSIX urandom fallback is no longer compiled on Windows.
 - **Modular Hot-Loadable Backend Architecture**: Thin host binary (`libgcrypt` + `pthread` + `dl`) with built-in multi-threaded `cpu` fallback and auto-detected dynamic plugins under `backends/` (`metal`, `cuda`, `hip`, `opencl`, `vulkan`).
 - **Additional Compute Backends**:
