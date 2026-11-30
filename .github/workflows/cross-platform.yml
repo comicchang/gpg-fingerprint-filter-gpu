@@ -42,13 +42,25 @@ jobs:
           brew install libgcrypt glslang
           echo "PKG_CONFIG_PATH=$(brew --prefix libgcrypt)/lib/pkgconfig" >> "$GITHUB_ENV"
 
+      - name: Setup MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-libgcrypt
+
       - name: Install dependencies (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: msys2 {0}
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libgcrypt:x64-windows
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install libgcrypt failed" }
-          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+          pkg-config --modversion libgcrypt
+          cmake --version
 
       - name: Configure (Linux)
         if: runner.os == 'Linux'
@@ -66,16 +78,26 @@ jobs:
 
       - name: Configure (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: msys2 {0}
         run: >-
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
-          -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_PREFIX_PATH="$MINGW_PREFIX"
           -DENABLE_OPENCL=OFF -DENABLE_CUDA=OFF -DENABLE_HIP=OFF -DENABLE_METAL=OFF -DENABLE_VULKAN=OFF
 
-      - name: Build
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: cmake --build build --parallel
+
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Build (POSIX)
+        if: runner.os != 'Windows'
         run: cmake --build build --config Release --parallel
 
-      - name: Test
+      - name: Test (POSIX)
+        if: runner.os != 'Windows'
         run: ctest --test-dir build -C Release --output-on-failure
