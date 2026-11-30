@@ -58,6 +58,7 @@ struct Config {
     size_t gpg_thread = 0;             // 0 = auto hardware_concurrency
     uint64_t target_count = 1;         // 0 = unlimited
     bool distinct_vars = false;
+    std::string early_exit = "auto"; // auto | on | off (Round-75 warp pruning)
     bool dry_run = false;
     bool dump_kernel = false;
     bool device_info = false;
@@ -304,6 +305,8 @@ void print_help() {
     printf("                                primary: cv448 to ed448, or x25519-v6 to ed25519-v6.\n");
     printf("                                Without it, these algorithms save raw secret-subkey packets.\n");
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
+    printf("      --early-exit <auto|on|off>\n");
+    printf("                                Round-75 warp pruning [default: auto; off for cv25519]\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
     printf("  -h, --help                    Show this help message\n");
@@ -499,9 +502,16 @@ static int run_search(const Config &conf) {
             pattern_str = from_file;
     }
 
+    const std::string canonical_algo = GPGKey::normalize_algorithm(conf.algorithm);
+    const bool auto_early_exit = canonical_algo != "cv25519";
+    const bool early_exit_enabled = conf.early_exit == "on"
+                                        ? true
+                                        : (conf.early_exit == "off" ? false : auto_early_exit);
+
     PatternCompileOptions popts;
     popts.distinct_vars = conf.distinct_vars;
     popts.sha256 = GPGKey::is_sha256_algorithm(conf.algorithm);
+    popts.early_exit_r75 = early_exit_enabled;
     CompiledPattern compiled = compile_pattern_spec(pattern_str, popts);
 
     // Kernel dialect used by --dump-kernel/--dry-run. The CPU backend has no kernel dialect at
@@ -514,7 +524,6 @@ static int run_search(const Config &conf) {
                                                 ? platform_default_gpu_backend()
                                                 : requested_backend);
 
-    const std::string canonical_algo = GPGKey::normalize_algorithm(conf.algorithm);
     uint32_t est_chunks = GPGKey::expected_hash_chunks(conf.algorithm);
     if (conf.dump_kernel) {
         if (cpu_dialect)
@@ -698,7 +707,7 @@ static int run_search(const Config &conf) {
                 auto key_opt = key_worker.recv_key();
                 if (!key_opt.has_value()) break;
                 runner->submit_async(cur_slot, std::move(*key_opt), base_time);
-                cur_slot ^= 1;
+                cur_slot = (cur_slot + 1) % GpuDeviceRunner::NUM_SLOTS;
             }
 
             // Drain remaining in-flight slot(s)
@@ -897,6 +906,12 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--distinct-vars") {
                 reject_inline();
                 conf.distinct_vars = true;
+            } else if (arg == "--early-exit") {
+                conf.early_exit = to_lower_ascii(value(arg));
+                if (conf.early_exit != "auto" && conf.early_exit != "on" &&
+                    conf.early_exit != "off")
+                    throw CliUsageError("--early-exit must be auto, on, or off (got '" +
+                                        conf.early_exit + "')");
             } else if (arg == "--dry-run") {
                 reject_inline();
                 conf.dry_run = true;

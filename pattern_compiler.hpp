@@ -26,6 +26,9 @@ GpuBackendKind gpu_backend_from_name(const std::string &name); // throws std::ru
 struct PatternCompileOptions {
     bool distinct_vars = false; // If true, distinct variable letters (e.g. x, y) must match distinct hex digits
     bool sha256 = false;        // If true, patterns target the 64-nibble (256-bit) OpenPGP v5/v6 SHA-256 fingerprint
+    // Allow the fused SHA-1 kernel to prune Rounds 76..79 after Round 75. Enabled by default for
+    // eligible patterns; callers can disable it per algorithm or for ablation experiments.
+    bool early_exit_r75 = true;
 };
 
 // Represents one atomic anchored clause over the 40-nibble (160-bit) SHA-1 v4 or

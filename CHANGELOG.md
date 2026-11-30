@@ -5,6 +5,8 @@ All notable changes to `gpg-fingerprint-filter-gpu` are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Performance & Ablation**: T4 measured V0→V5 table, fusion/early-exit attribution, 64-bit ETA and common-GPU mapping in [`docs/ablation-results.md`](docs/ablation-results.md).
+- **Reproducible early-exit policy**: `--early-exit=auto|on|off`; `auto` keeps Round-75 pruning for ed25519 and disables it for cv25519 based on measured overhead. The single-slot slot-rotation assertion is fixed.
 - **Modular Hot-Loadable Backend Architecture**: Thin host binary (`libgcrypt` + `pthread` + `dl`) with built-in multi-threaded `cpu` fallback and auto-detected dynamic plugins under `backends/` (`metal`, `cuda`, `hip`, `opencl`, `vulkan`).
 - **Additional Compute Backends**:
   - Apple Metal runtime MSL JIT runner (`metal_runner.mm`) with `simd_all` Round-75 pruning.

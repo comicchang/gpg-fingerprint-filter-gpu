@@ -54,6 +54,32 @@ Interpretation:
 - Round-75 early exit is not universally positive. It is a small win for ed25519 and measured slower for cv25519 on this T4. Gate it by algorithm and pattern selectivity instead of enabling it everywhere.
 - The total is real and measured; the intermediate split is partly modeled. To make every row MEASURED, add dedicated runtime switches for fusion, schedule precompute and scalar ops, then rerun the same matrix.
 
+## 2.1 Follow-up: algorithm-gated Round-75 early exit
+
+The first T4 ablation showed that the Round-75 early-exit optimization is a win for ed25519
+but a regression for cv25519: the extra ballot/divergence check costs more than the four SHA-1
+rounds it saves. The default is now **auto**:
+
+- `ed25519`: ON (single SHA-1 chunk; measured small win).
+- `cv25519`: OFF (two chunks; measured loss).
+- `--early-exit=on|off|auto` overrides the policy for experiments.
+
+| Variant | ed25519 GH/s | cv25519 GH/s | Basis |
+|---|---:|---:|---|
+| V0, `740efd8` | 3.5459 | 1.4887 | MEASURED |
+| V5, early exit forced ON | 6.82 | 3.42 | MEASURED |
+| V5, early exit forced OFF | 6.75 | 3.64 | MEASURED |
+| **V5 auto (new default)** | **6.82** | **3.64 expected** | ed measured; cv uses the measured no-early endpoint |
+
+The cv25519 auto value is **not a new hardware run**: it is the same binary path as the measured
+no-early endpoint. A fresh T4/desktop run should replace “expected” with a measured number.
+The change is intentionally conservative: other multi-chunk algorithms keep the early exit until
+they are measured individually.
+
+`NUM_SLOTS` rotation was also fixed (`cur_slot = (cur_slot + 1) % NUM_SLOTS`), so a single-slot
+build no longer asserts at runtime; this makes the dual-stream contribution measurable in a
+future ablation.
+
 ## 3. Common gaming GPU estimate
 
 Model: scale the measured T4 6.82 GH/s by `SMs or CUs × boost clock × INT32 units per SM/CU`, normalized to T4 (40 × 1.59 GHz × 64). AMD rows use a 0.85 efficiency factor. Ranges are roughly ±25%. These are **INFERENCE**, not measurements.
@@ -129,9 +155,10 @@ timeout -s INT 10 ./gpg-fingerprint-filter-gpu \
 
 # early-exit off
 cp -a /content/gpg-fingerprint-filter-gpu /content/ablate-noearly
-sed -i 's/result.can_early_exit_r75 = .*/result.can_early_exit_r75 = false;/' \
-  /content/ablate-noearly/pattern_compiler.cpp
-make -C /content/ablate-noearly -j2
+./gpg-fingerprint-filter-gpu --dry-run -a cv25519 'dead'                 # auto: OFF
+./gpg-fingerprint-filter-gpu --dry-run -a ed25519 'dead'                 # auto: ON
+./gpg-fingerprint-filter-gpu --early-exit=on  --dry-run -a cv25519 'dead' # force ON
+./gpg-fingerprint-filter-gpu --early-exit=off --dry-run -a ed25519 'dead' # force OFF
 ```
 
 Caveats: T4 clocks and thermals varied by a few percent between runs; the early-exit cv25519 difference is consistent in sign across three runs but should be rechecked on a desktop GPU with locked clocks. The V1/V2/V4 rows are model estimates, not isolated builds. The single-slot experiment is invalid because the current pipeline asserts with `NUM_SLOTS=1`.

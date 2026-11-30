@@ -24,6 +24,13 @@ Forked from [cuihaoleo/gpg-fingerprint-filter-gpu](https://github.com/cuihaoleo/
 
 ---
 
+## Performance and ablation
+
+See [docs/ablation-results.md](docs/ablation-results.md) for the measured T4 ablation, the
+performance table, GPU estimates (RTX 3080/4060/4090/5090, RX 6000/7000), and the method behind
+the numbers. The new `--early-exit=auto|on|off` switch makes Round-75 pruning reproducible;
+`auto` disables it for cv25519, where the measured ballot overhead exceeded the four saved rounds.
+
 ## Quick start
 
 ### Dependencies

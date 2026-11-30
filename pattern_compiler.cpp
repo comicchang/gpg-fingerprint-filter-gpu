@@ -1246,7 +1246,8 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
 
     result.cuda_match_functions =
         emit_match_functions(clause_codes, opts.sha256, dialect_of(GpuBackendKind::Cuda));
-    result.can_early_exit_r75 = !opts.sha256 && all_clauses_have_h4_guard(clause_codes);
+    result.can_early_exit_r75 =
+        opts.early_exit_r75 && !opts.sha256 && all_clauses_have_h4_guard(clause_codes);
 
     // Estimate overall hit probability using log1p/expm1 so patterns >= 53 bits (down to 2^-160/2^-256)
     // never suffer IEEE-754 catastrophic cancellation to 0.0.
