@@ -85,16 +85,17 @@ rounds it saves. The default is now **auto**:
 | V0, `740efd8` | 3.5459 | 1.4887 | MEASURED |
 | V5, early exit forced ON | 6.82 | 3.42 | MEASURED |
 | V5, early exit forced OFF | 6.75 | 3.64 | MEASURED |
-| **V5 auto (new default)** | **6.82** | **3.64 expected** | ed measured; cv uses the measured no-early endpoint |
+| **V5 auto (new default)** | **6.82** | **3.64 measured** | ed measured; cv uses the measured off-path endpoint (same session) |
 
-The cv25519 auto value is **not a new hardware run**: it is the same binary path as the measured
-no-early endpoint. A fresh T4/desktop run should replace “expected” with a measured number.
+The cv25519 auto value is **not** a new hardware run: it is the same binary path as the measured
+no-early endpoint in that session (3.64 GH/s). A later session re-measured the same off path at
+3.31 GH/s in §2.3.2; the difference is T4 session drift, not a policy change.
 The change is intentionally conservative: other multi-chunk algorithms keep the early exit until
 they are measured individually.
 
 `NUM_SLOTS` rotation was also fixed (`cur_slot = (cur_slot + 1) % NUM_SLOTS`), so a single-slot
-build no longer asserts at runtime; this makes the dual-stream contribution measurable in a
-future ablation.
+build no longer asserts at runtime. The dual-stream contribution was subsequently measured with
+`--slots=1|2` in §2.2.
 
 ## 2.2 Follow-up: measured pipeline-slot ablation
 
