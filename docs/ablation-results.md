@@ -130,6 +130,21 @@ differences are within run-to-run noise. The optimized defaults stay. Raw sample
 [`bench/results/t4-codegen-ablation-20261201.json`](../bench/results/t4-codegen-ablation-20261201.json).
 Absolute values differ from §2.2 because that was a different T4 session.
 
+### 2.3.2 Measured warp-ballot vs thread-level early exit
+
+Same T4 session, `--slots=1`, three 12-second runs per variant:
+
+| Algorithm | Warp `on` | `thread` | `off` |
+|---|---:|---:|---:|
+| ed25519 | **6.55** GH/s | 6.15 GH/s | 5.93 GH/s |
+| cv25519 | 3.37 GH/s | 3.38 GH/s | 3.31 GH/s |
+
+For ed25519, the warp ballot is ~10.5% faster than no pruning and ~6.5% faster than the
+thread-level branch. For cv25519 the differences are small and session-dependent. The `auto`
+policy (warp on for ed25519, off for cv25519) stays unchanged; `thread` remains an explicit
+experiment. Raw samples are in
+[`bench/results/t4-early-exit-ablation-20261201.json`](../bench/results/t4-early-exit-ablation-20261201.json).
+
 ## 3. Common gaming GPU estimate
 
 Model: scale the measured T4 6.82 GH/s by `SMs or CUs × boost clock × INT32 units per SM/CU`, normalized to T4 (40 × 1.59 GHz × 64). AMD rows use a 0.85 efficiency factor. Ranges are roughly ±25%. These are **INFERENCE**, not measurements.
