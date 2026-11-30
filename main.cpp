@@ -59,6 +59,7 @@ struct Config {
     uint64_t target_count = 1;         // 0 = unlimited
     bool distinct_vars = false;
     std::string early_exit = "auto"; // auto | on | off (Round-75 warp pruning)
+    int slots = 2;                   // 1 = single-stream, 2 = dual-stream pipeline
     bool dry_run = false;
     bool dump_kernel = false;
     bool device_info = false;
@@ -307,6 +308,7 @@ void print_help() {
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
     printf("      --early-exit <auto|on|off>\n");
     printf("                                Round-75 warp pruning [default: auto; off for cv25519]\n");
+    printf("      --slots <1|2>             Pipeline slots: 1 = single-stream, 2 = dual-stream [default: 2]\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
     printf("  -h, --help                    Show this help message\n");
@@ -690,8 +692,9 @@ static int run_search(const Config &conf) {
                 }
             };
 
-            // Prime dual-stream pipeline (2 slots in flight)
-            for (int slot = 0; slot < GpuDeviceRunner::NUM_SLOTS; slot++) {
+            const int pipeline_slots = conf.slots;
+            // Prime the pipeline (one or two slots in flight).
+            for (int slot = 0; slot < pipeline_slots; slot++) {
                 if (g_stop_signal || stop_all.load(std::memory_order_relaxed)) break;
                 auto key_opt = key_worker.recv_key();
                 if (!key_opt.has_value()) break;
@@ -707,11 +710,11 @@ static int run_search(const Config &conf) {
                 auto key_opt = key_worker.recv_key();
                 if (!key_opt.has_value()) break;
                 runner->submit_async(cur_slot, std::move(*key_opt), base_time);
-                cur_slot = (cur_slot + 1) % GpuDeviceRunner::NUM_SLOTS;
+                cur_slot = (cur_slot + 1) % pipeline_slots;
             }
 
             // Drain remaining in-flight slot(s)
-            for (int slot = 0; slot < GpuDeviceRunner::NUM_SLOTS; slot++) {
+            for (int slot = 0; slot < pipeline_slots; slot++) {
                 if (runner->slot_busy(slot)) {
                     auto batch = runner->collect_slot(slot);
                     handle_batch(batch);
@@ -912,6 +915,12 @@ int main(int argc, char *argv[]) {
                     conf.early_exit != "off")
                     throw CliUsageError("--early-exit must be auto, on, or off (got '" +
                                         conf.early_exit + "')");
+            } else if (arg == "--slots") {
+                uint64_t slots = parse_strict_u64(value(arg), "--slots");
+                if (slots < 1 || slots > static_cast<uint64_t>(GpuDeviceRunner::NUM_SLOTS))
+                    throw CliUsageError("--slots must be in [1, " +
+                                        std::to_string(GpuDeviceRunner::NUM_SLOTS) + "]");
+                conf.slots = static_cast<int>(slots);
             } else if (arg == "--dry-run") {
                 reject_inline();
                 conf.dry_run = true;
