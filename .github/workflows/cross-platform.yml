@@ -71,6 +71,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
           -DVCPKG_TARGET_TRIPLET=x64-windows
+          -DCMAKE_PREFIX_PATH="$MINGW_PREFIX"
           -DENABLE_OPENCL=OFF -DENABLE_CUDA=OFF -DENABLE_HIP=OFF -DENABLE_METAL=OFF -DENABLE_VULKAN=OFF
 
       - name: Build
