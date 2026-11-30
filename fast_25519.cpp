@@ -340,6 +340,7 @@ void fill_random_bytes(uint8_t *dst, size_t n) {
                 return;
             }
 #endif
+#if !defined(_WIN32)
             if (urandom_fd < 0) {
                 do {
                     urandom_fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
@@ -358,6 +359,7 @@ void fill_random_bytes(uint8_t *dst, size_t n) {
                     throw std::runtime_error("unexpected EOF reading /dev/urandom");
                 got2 += static_cast<size_t>(r);
             }
+#endif
             pos = 0;
         }
     };
