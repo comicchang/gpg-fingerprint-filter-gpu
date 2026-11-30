@@ -18,7 +18,7 @@ Final defaults: fused SHA-1 kernel, warp-ballot Round-75 early exit (`auto`: ON 
 | LOP3 enabled (vs disabled) | **+8.7%** | §2.3.1 |
 | Funnel shift enabled (vs disabled) | **+10.9%** | §2.3.1 |
 | Both LOP3 + funnel enabled (vs both disabled) | **+13.6%** | §2.3.1 |
-| Warp-ballot Round-75 (vs off, ed25519) | **+10.5%** | §2.3.2 |
+| Warp-ballot Round-75 (vs off, ed25519) | **+1% to +10.5%, session-dependent** | §2.1, §2.3.2 |
 | Thread-level guard (vs warp, ed25519) | **-6.1%** (not adopted) | §2.3.2 |
 | V0 `740efd8` → final default | **≈1.86x** (3.546 → 6.6 GH/s) | §1, §2.2 |
 
@@ -156,9 +156,12 @@ Same T4 session, `--slots=1`, three 12-second runs per variant:
 | ed25519 | **6.55** GH/s | 6.15 GH/s | 5.93 GH/s |
 | cv25519 | 3.37 GH/s | 3.38 GH/s | 3.31 GH/s |
 
-For ed25519, the warp ballot is ~10.5% faster than no pruning and ~6.5% faster than the
-thread-level branch. For cv25519 the differences are small and session-dependent. The `auto`
-policy (warp on for ed25519, off for cv25519) stays unchanged; `thread` remains an explicit
+In this session, the ed25519 warp ballot is ~10.5% faster than no pruning and ~6.5% faster than
+the thread branch. However §2.1's earlier session measured only ~+1% for the same
+warp-vs-off comparison, and the T4 session drift is ~4.5%; the honest range is therefore
+**+1% to +10.5%**, not a fixed 10.5%. An interleaved A/B run is required before treating it as
+a precise gain. For cv25519 the differences are small and session-dependent. The `auto` policy
+(warp on for ed25519, off for cv25519) stays conservative; `thread` remains an explicit
 experiment. Raw samples are in
 [`bench/results/t4-early-exit-ablation-20261201.json`](../bench/results/t4-early-exit-ablation-20261201.json).
 
