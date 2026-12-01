@@ -24,7 +24,14 @@
     "brainpool512": {"samples": [2.29, 2.29, 2.29, 2.29], "median": 2.29, "basis": "ABBA"},
     "rsa2048": {"samples": [0.86959, 0.83503, 0.84469, 0.84656], "median": 0.8456, "basis": "ABBA auto; off path 0.8560/0.8428, not adopted"},
     "rsa3072": {"samples": [0.284], "median": 0.284, "basis": "long single run, avg over 45 s"},
-    "rsa4096": {"samples": [0.113], "median": 0.113, "basis": "long single run, avg over 46 s"}
+    "rsa4096": {"samples": [0.113], "median": 0.113, "basis": "long single run, avg over 46 s"},
+    "ed448": {"samples": [1.33, 1.295], "median": 1.3125, "basis": "ABBA"},
+    "cv448": {"samples": [1.26, 1.265], "median": 1.2625, "basis": "ABBA"}
+  },
+  "block_ablation": {
+    "block128_vs256": {"ed25519_ratio": 1.0008, "cv25519_ratio": 1.0000},
+    "block512_vs256": {"ed25519_ratio": 0.9794, "cv25519_ratio": 0.9898},
+    "block1024_vs256": {"ed25519_ratio": 0.9950, "cv25519_ratio": 0.9302}
   },
   "early_exit_ablation": {
     "brainpool512": {"auto": [2.19, 2.25, 2.19, 2.19], "off": [2.09, 2.15, 2.15, 2.13], "winner": "auto"},

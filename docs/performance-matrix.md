@@ -78,6 +78,8 @@ long single averages rather than short ABBA runs.
 | RSA-2048 | 0.846 | ABBA; off-path 0.856/0.843 |
 | RSA-3072 | 0.284 | long average |
 | RSA-4096 | 0.113 | long average |
+| Ed448 | 1.313 | ABBA |
+| Cv448 | 1.263 | ABBA |
 
 The historic best ed25519 sample was **6.85 GH/s**; 6.51 is the ABBA median in
 the later session. The SASS for ed25519 has **1104 instructions per two hashes,
@@ -111,6 +113,31 @@ A and B medians; A/A differences were below 1%.
 | Early auto / off, RSA-2048 | off +1.1%, sign unstable | keep auto |
 | Compact extra-chunk loop | RSA-2048 0.818 → 0.766; RSA-4096 0.113 → 0.0965 | keep unrolled |
 | Block 64 / 128 / 256 | 256 best or tied in paired ABBA; 64 no stable gain | keep 256 |
+| Block 512 / 256 | ed 0.979x, cv 0.990x | keep 256 |
+| Block 1024 / 256 | ed 0.995x, cv 0.930x | keep 256 |
+
+### T4 all-algorithm short sweeps
+
+These are 3 s ABBA runs; RSA rows are noisy because keygen/JIT can exceed the
+window. They are recorded for coverage, not used to change defaults.
+
+| Algorithm | early auto / off | slots 1 / 2 |
+|---|---:|---:|
+| Ed25519 | 0.989x | 1.009x |
+| Cv25519 | 1.002x | 0.950x |
+| SECP-256K1 | 1.019x | 0.963x |
+| NIST P-256 | 1.043x | 0.952x |
+| NIST P-384 | 0.989x | 1.025x |
+| NIST P-521 | 1.014x | 0.970x |
+| Brainpool P-256 | 1.009x | 0.980x |
+| Brainpool P-384 | 1.021x | 1.008x |
+| Brainpool P-512 | 1.016x | 0.919x |
+| RSA-2048 | 0.813x | 1.308x |
+| RSA-3072 | 1.297x | 1.084x |
+| RSA-4096 | null | 0.971x |
+
+No default changes: RSA-2048's early result conflicts with the longer ABBA run
+and the short window is not reliable; the slot sweep is mixed by algorithm.
 
 ## 6. Metal ablations (post-fix)
 
@@ -123,8 +150,22 @@ A and B medians; A/A differences were below 1%.
 | Slots 1 / 2 | 1.030x (1 slot) | thermal outlier | keep 1 slot |
 | Metal / OpenCL | 1.018x | 1.242x | Metal is now the faster path |
 
-The 1.6% early-exit difference is below the 2% decision threshold; it is
-recorded but not adopted as a platform default.
+Metal all-algorithm early sweep (2 s ABBA, auto/off):
+
+| Algorithm | auto/off | Algorithm | auto/off |
+|---|---:|---|---:|
+| Ed25519 | 0.971 | Brainpool P-256 | 0.926 |
+| Cv25519 | 1.032 | Brainpool P-384 | 0.949 |
+| SECP-256K1 | 0.945 | Brainpool P-512 | 0.970 |
+| NIST P-256 | 1.014 | RSA-2048 | **2.97** |
+| NIST P-384 | 0.940 | RSA-3072 | **3.19** |
+| NIST P-521 | 1.004 | RSA-4096 | **3.35** |
+| Ed448 | 1.006 | Cv448 | 1.008 |
+
+For non-RSA algorithms, off is usually 3–7% faster; RSA is the opposite by
+~3x. The current `auto` policy (on for RSA, off for cv25519) is retained; users
+who want the last few percent on Metal can pass `--early-exit=off` for the
+non-RSA algorithms. This is below the threshold for a silent platform default.
 
 ## 7. Common GPU estimate (INFERENCE)
 
