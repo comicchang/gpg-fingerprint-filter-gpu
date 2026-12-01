@@ -1251,6 +1251,7 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
     result.disable_lop3 = opts.disable_lop3;
     result.disable_funnel = opts.disable_funnel;
     result.early_exit_thread = opts.early_exit_thread;
+    result.unroll_extra = opts.unroll_extra;
 
     // Estimate overall hit probability using log1p/expm1 so patterns >= 53 bits (down to 2^-160/2^-256)
     // never suffer IEEE-754 catastrophic cancellation to 0.0.
@@ -2486,7 +2487,13 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 )CUDA";
         // Intermediate extra chunks (0 .. n_extra - 2): zero message schedule ops!
         if (n_extra > 1) {
-            ss << "        #pragma unroll\n";
+            // The intermediate-chunk body is identical for every extra chunk. Unrolling it
+            // multiplies the generated code (RSA-4096 has eight intermediate chunks); keep a
+            // compact loop for CUDA/HIP when requested, while leaving other dialects alone.
+            if (!compiled.unroll_extra && (d.kind == GpuBackendKind::Cuda || d.kind == GpuBackendKind::Hip))
+                ss << "        #pragma unroll 1\n";
+            else
+                ss << "        #pragma unroll\n";
             ss << "        for (u32 ch = 0; ch < " << (n_extra - 1) << "u; ch++) {\n";
             ss << R"CUDA(
             aA = h0A; bA = h1A; cA = h2A; dA = h3A; eA = h4A;

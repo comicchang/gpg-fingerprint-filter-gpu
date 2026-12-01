@@ -62,6 +62,7 @@ struct Config {
     int slots = 1;                   // 1 = single-stream, 2 = dual-stream pipeline
     bool disable_lop3 = false;       // CUDA source ablation: boolean forms instead of LOP3 PTX
     bool disable_funnel = false;     // CUDA source ablation: shifts instead of __funnelshift_l
+    bool unroll_extra = true;        // Unroll the intermediate SHA-1 chunk loop
     bool dry_run = false;
     bool dump_kernel = false;
     bool device_info = false;
@@ -314,6 +315,7 @@ void print_help() {
     printf("      --slots <1|2>             Pipeline slots: 1 = single-stream, 2 = dual-stream [default: 1]\n");
     printf("      --disable-lop3            CUDA ablation: boolean logic instead of LOP3 PTX\n");
     printf("      --disable-funnel          CUDA ablation: plain shifts instead of __funnelshift_l\n");
+    printf("      --no-unroll-extra         Keep the intermediate SHA-1 chunk loop compact (CUDA/HIP)\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
     printf("  -h, --help                    Show this help message\n");
@@ -522,6 +524,7 @@ static int run_search(const Config &conf) {
     popts.disable_lop3 = conf.disable_lop3;
     popts.disable_funnel = conf.disable_funnel;
     popts.early_exit_thread = conf.early_exit == "thread";
+    popts.unroll_extra = conf.unroll_extra;
     CompiledPattern compiled = compile_pattern_spec(pattern_str, popts);
 
     // Kernel dialect used by --dump-kernel/--dry-run. The CPU backend has no kernel dialect at
@@ -936,6 +939,9 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--disable-funnel") {
                 reject_inline();
                 conf.disable_funnel = true;
+            } else if (arg == "--no-unroll-extra") {
+                reject_inline();
+                conf.unroll_extra = false;
             } else if (arg == "--dry-run") {
                 reject_inline();
                 conf.dry_run = true;

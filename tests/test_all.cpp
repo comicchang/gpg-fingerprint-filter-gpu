@@ -395,6 +395,22 @@ void test_pattern_dsl_and_errors() {
     check(p_batch.estimated_difficulty_bits > 30.0 && p_batch.estimated_difficulty_bits < 55.0,
           "batch 12-pattern difficulty estimate reasonable");
 
+    // The compact multi-chunk loop must be opt-in and visible in the generated CUDA source.
+    {
+        PatternCompileOptions compact_opts;
+        compact_opts.unroll_extra = false;
+        const auto compact_pat = compile_pattern_spec("deadbeef", compact_opts);
+        check(!compact_pat.unroll_extra, "compact extra-chunk loop is opt-in");
+        const std::string compact_src =
+            generate_fused_kernel(GpuBackendKind::Cuda, 5, compact_pat);
+        check(has_substr(compact_src, "#pragma unroll 1"),
+              "compact extra-chunk loop emits unroll 1");
+        const std::string default_src =
+            generate_fused_kernel(GpuBackendKind::Cuda, 5, p_batch);
+        check(!has_substr(default_src, "#pragma unroll 1"),
+              "default extra-chunk loop remains unrolled");
+    }
+
     // Verify >= 53-bit patterns do NOT suffer IEEE-754 cancellation to 0.0 / 160.0 bits!
     auto p_64bit = compile_pattern_spec("0123456789abcdef");
     check(p_64bit.estimated_hit_probability > 0.0, "64-bit pattern prob > 0 (no underflow)");

@@ -35,6 +35,9 @@ struct PatternCompileOptions {
     bool disable_funnel = false;
     // Use a per-thread candidate guard instead of a warp-wide ballot for Round-75 pruning.
     bool early_exit_thread = false;
+    // Unroll the intermediate-chunk loop. Multi-chunk RSA packets can make the unrolled
+    // kernel several times larger than the instruction cache; ablation can disable it.
+    bool unroll_extra = true;
 };
 
 // Represents one atomic anchored clause over the 40-nibble (160-bit) SHA-1 v4 or
@@ -77,6 +80,7 @@ struct CompiledPattern {
     bool disable_lop3 = false;
     bool disable_funnel = false;
     bool early_exit_thread = false;
+    bool unroll_extra = true;
 
     // Estimated probability of a random fingerprint matching this pattern
     // (160-bit for v4 SHA-1, 256-bit for v5/v6 SHA-256).
