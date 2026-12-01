@@ -1,0 +1,41 @@
+{
+  "environment": {
+    "device": "Apple M4 Pro 16-core GPU",
+    "cpu": "12-core Apple M4 Pro",
+    "memory": "24 GB unified",
+    "method": "ABBA, 3-5 s runs, 1-2 s cooldown, warm-up excluded",
+    "pattern": "deadbeefdeadbeef",
+    "window": 200000000,
+    "base_time": 4102444800
+  },
+  "block_128_vs_256": {
+    "ed25519": {"128": [778810000, 782830000], "256": [780200000, 781730000],
+                "ratio_128_over_256": 0.9998},
+    "cv25519": {"128": [676730000, 676660000], "256": [677030000, 646430000],
+                "ratio_128_over_256": 1.0226}
+  },
+  "early_exit_auto_vs_off": {
+    "ed25519": {"auto": [776540000, 779400000], "off": [714680000, 714320000],
+                "ratio_auto_over_off": 1.0888},
+    "cv25519": {"auto": [676970000, 649660000], "off": [648500000, 648830000],
+                "ratio_auto_over_off": 1.0226,
+                "note": "cv auto is already off; difference is A/A drift"}
+  },
+  "slots_1_vs_2": {
+    "ed25519": {"1": [785780000, 778370000], "2": [799150000, 799510000],
+                "ratio_1_over_2": 0.9784},
+    "cv25519": {"1": [677090000, 677130000], "2": [637740000, 641430000],
+                "ratio_1_over_2": 1.0587}
+  },
+  "metal_vs_opencl": {
+    "ed25519": {"metal": [782340000, 776250000], "opencl": [3720000000, 3700000000],
+                "opencl_over_metal": 4.75},
+    "cv25519": {"metal": [660790000, 660650000], "opencl": [1670000000, 1680000000],
+                "opencl_over_metal": 2.54}
+  },
+  "notes": [
+    "Metal is currently much slower than OpenCL on this M4 Pro.",
+    "OpenCL 1.2 is deprecated by Apple but is still present and usable on this machine.",
+    "Default --backend auto selects the first registered backend (Metal on macOS), so an explicit --backend opencl is required for the measured fast path."
+  ]
+}

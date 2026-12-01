@@ -1,0 +1,43 @@
+{
+  "environment": {
+    "device": "Tesla T4",
+    "compute_capability": "7.5",
+    "sms": 40,
+    "cuda": "12.x",
+    "cpu": "2 vCPU",
+    "method": "ABBA with cooldown; 6-15 s measured runs; 5-12 s cooldown",
+    "pattern": "deadbeefdeadbeef",
+    "window": 200000000,
+    "base_time": 4102444800,
+    "block": 256,
+    "slots": 1
+  },
+  "results_ghs": {
+    "ed25519": {"samples": [6.56, 6.40, 6.56, 6.46], "median": 6.51, "basis": "ABBA"},
+    "cv25519": {"samples": [3.57, 3.36, 3.43, 3.36], "median": 3.395, "basis": "ABBA"},
+    "secp256k1": {"samples": [3.44, 3.37, 3.37, 3.40], "median": 3.385, "basis": "ABBA"},
+    "nistp256": {"samples": [3.37, 3.37, 3.37, 3.33], "median": 3.37, "basis": "ABBA"},
+    "nistp384": {"samples": [3.37, 3.37, 3.37, 3.40], "median": 3.37, "basis": "ABBA"},
+    "nistp521": {"samples": [2.32, 2.33, 2.29, 2.33], "median": 2.325, "basis": "ABBA"},
+    "brainpool256": {"samples": [3.37, 3.33, 3.26, 3.33], "median": 3.33, "basis": "ABBA"},
+    "brainpool384": {"samples": [3.33, 3.33, 3.19, 3.30], "median": 3.315, "basis": "ABBA"},
+    "brainpool512": {"samples": [2.29, 2.29, 2.29, 2.29], "median": 2.29, "basis": "ABBA"},
+    "rsa2048": {"samples": [0.86959, 0.83503, 0.84469, 0.84656], "median": 0.8456, "basis": "ABBA auto; off path 0.8560/0.8428, not adopted"},
+    "rsa3072": {"samples": [0.284], "median": 0.284, "basis": "long single run, avg over 45 s"},
+    "rsa4096": {"samples": [0.113], "median": 0.113, "basis": "long single run, avg over 46 s"}
+  },
+  "early_exit_ablation": {
+    "brainpool512": {"auto": [2.19, 2.25, 2.19, 2.19], "off": [2.09, 2.15, 2.15, 2.13], "winner": "auto"},
+    "nistp521": {"auto": [2.21, 2.21, 2.19, 2.21], "off": [2.10, 2.15, 2.17, 2.13], "winner": "auto"},
+    "rsa2048": {"auto": [0.86959, 0.83503, 0.84469, 0.84656], "off": [0.89014, 0.85605, 0.86670, 0.81888], "winner": "within noise; keep auto"}
+  },
+  "unroll_extra_ablation": {
+    "rsa2048": {"unrolled_ghs": 0.818, "compact_ghs": 0.766, "winner": "unrolled"},
+    "rsa4096": {"unrolled_ghs": 0.113, "compact_ghs": 0.0965, "winner": "unrolled"}
+  },
+  "notes": [
+    "Session drift was 4.5%; absolute values are not directly comparable across sessions.",
+    "RSA-4096 was limited by generated code size/chunk count, not occupancy.",
+    "Ed25519 SASS: 1104 instructions per two hashes, 56 registers, 0 spills."
+  ]
+}
