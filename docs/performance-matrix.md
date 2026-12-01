@@ -1,8 +1,8 @@
 # GPU / Apple performance matrix
 
 Measured 2026-12-01. This document records the T4 CUDA baseline, the M4 Pro
-Metal/OpenCL runs, the cooldown/ABBA method, and estimates for common GPUs and
-Apple GPUs.
+Metal/OpenCL runs, the cooldown/ABBA method, the Metal unroll bug fix, and
+estimates for common GPUs and Apple GPUs.
 
 Evidence labels:
 
@@ -30,11 +30,36 @@ with SIGINT so the tool prints its final average.
 Raw data:
 
 - [`bench/results/t4-algorithm-abba-20261201.json`](../bench/results/t4-algorithm-abba-20261201.json)
-- [`bench/results/local-m4pro-metal-full-abba.json`](../bench/results/local-m4pro-metal-full-abba.json)
-- [`bench/results/local-m4pro-metal-ablation-20261201.json`](../bench/results/local-m4pro-metal-ablation-20261201.json)
+- [`bench/results/local-m4pro-metal-full-abba-fixed.json`](../bench/results/local-m4pro-metal-full-abba-fixed.json)
+- [`bench/results/local-m4pro-metal-ablation-fixed-20261201.json`](../bench/results/local-m4pro-metal-ablation-fixed-20261201.json)
 - [`bench/abba_matrix.py`](../bench/abba_matrix.py)
 
-## 2. T4 CUDA baseline (MEASURED)
+The pre-fix full matrix is retained as
+[`local-m4pro-metal-full-abba.json`](../bench/results/local-m4pro-metal-full-abba.json)
+for the bug record; it is **not** the current performance table.
+
+## 2. Metal unroll bug (fixed)
+
+Metal's clang front end does not honor CUDA's `#pragma unroll` spelling. The
+generated MSL kept the rolling `wA[16]`/`wB[16]` arrays in thread-local memory
+and ran a dynamic-index schedule loop. On the M4 Pro this measured:
+
+| Algorithm | Pre-fix Metal | Post-fix Metal | Speedup |
+|---|---:|---:|---:|
+| Ed25519 | 0.779 GH/s | **3.765 GH/s** | **4.83x** |
+| Cv25519 | 0.664 GH/s | **2.075 GH/s** | **3.13x** |
+
+The fix rewrites the generated MSL to
+`#pragma clang loop unroll(full)` (including the SHA-256 path) and is covered by
+a source-structure test. After the fix Metal is **faster than OpenCL** on the
+same machine:
+
+| Algorithm | Metal | OpenCL | Metal / OpenCL |
+|---|---:|---:|---:|
+| Ed25519 | 3.765 | 3.70 | 1.018x |
+| Cv25519 | 2.075 | 1.67 | 1.242x |
+
+## 3. T4 CUDA baseline (MEASURED)
 
 All values are GH/s. `rsa3072` and `rsa4096` needed longer warm-up/JIT and are
 long single averages rather than short ABBA runs.
@@ -59,48 +84,20 @@ the later session. The SASS for ed25519 has **1104 instructions per two hashes,
 56 registers, 0 spills**; the corresponding static issue roof is about
 **7.37 GH/s**, so the measured value is ~88–93% of that roof.
 
-## 3. M4 Pro Metal baseline (MEASURED)
+## 4. M4 Pro Metal baseline (MEASURED, post-fix)
 
 Full 14-algorithm run, one ABBA block, 3 s runs. Values are the mean of the
 A and B medians; A/A differences were below 1%.
 
 | Algorithm | GH/s | Algorithm | GH/s |
 |---|---:|---|---:|
-| Ed25519 | 0.779 | Brainpool P-256 | 0.649 |
-| Cv25519 | 0.664 | Brainpool P-384 | 0.652 |
-| SECP-256K1 | 0.651 | Brainpool P-512 | 0.585 |
-| NIST P-256 | 0.649 | RSA-2048 | 0.389 |
-| NIST P-384 | 0.651 | RSA-3072 | 0.170 |
-| NIST P-521 | 0.584 | RSA-4096 | 0.086 |
-| Ed448 | 0.454 | Cv448 | 0.451 |
-
-## 4. Metal/OpenCL and Metal ablations
-
-### 4.1 Critical finding: Metal is far slower than OpenCL
-
-Direct ABBA on the same M4 Pro:
-
-| Algorithm | Metal GH/s | OpenCL GH/s | OpenCL / Metal |
-|---|---:|---:|---:|
-| Ed25519 | 0.776–0.782 | 3.70–3.72 | **4.75x** |
-| Cv25519 | 0.661 | 1.67–1.68 | **2.54x** |
-
-`--backend auto` chooses the first registered backend, which is **Metal** on
-macOS. Therefore the default M4 Pro path is currently the slow path; use
-`--backend opencl` explicitly until the Metal kernel is fixed. OpenCL 1.2 is
-deprecated by Apple but is present and usable on this machine.
-
-### 4.2 Metal ablation
-
-| Experiment | Ed25519 | Cv25519 | Conclusion |
-|---|---:|---:|---|
-| Block 128 / 256 | 0.9998x | 1.0226x | within noise; keep 256 |
-| Early auto / off | **1.0888x** | 1.0226x (both paths are off) | keep auto |
-| Slots 1 / 2 | 0.9784x (2 slots faster) | **1.0587x** (1 slot faster) | do not change default; algorithm-dependent |
-| Metal / OpenCL | **0.21x** | **0.39x** | Metal needs investigation |
-
-The Metal block sweep only covered 128 and 256; 512/1024 and all-algorithm
-ablations are still unmeasured.
+| Ed25519 | 3.765 | Brainpool P-256 | 2.045 |
+| Cv25519 | 2.075 | Brainpool P-384 | 2.013 |
+| SECP-256K1 | 2.015 | Brainpool P-512 | 1.407 |
+| NIST P-256 | 2.027 | RSA-2048 | 0.838 |
+| NIST P-384 | 2.018 | RSA-3072 | 0.499 |
+| NIST P-521 | 1.407 | RSA-4096 | 0.260 |
+| Ed448 | 0.780 | Cv448 | 0.780 |
 
 ## 5. T4 CUDA ablations
 
@@ -115,7 +112,19 @@ ablations are still unmeasured.
 | Compact extra-chunk loop | RSA-2048 0.818 → 0.766; RSA-4096 0.113 → 0.0965 | keep unrolled |
 | Block 64 / 128 / 256 | 256 best or tied in paired ABBA; 64 no stable gain | keep 256 |
 
-## 6. Common GPU estimate (INFERENCE)
+## 6. Metal ablations (post-fix)
+
+| Experiment | Ed25519 | Cv25519 | Decision |
+|---|---:|---:|---|
+| Block 128 / 256 | 1.0013x | 1.0024x | within noise; keep 256 |
+| Early auto / off | 0.9844x (off ~1.6% faster) | 0.9976x | small; keep auto, use `--early-exit=off` if desired |
+| Slots 1 / 2 | 1.030x (1 slot) | thermal outlier | keep 1 slot |
+| Metal / OpenCL | 1.018x | 1.242x | Metal is now the faster path |
+
+The 1.6% early-exit difference is below the 2% decision threshold; it is
+recorded but not adopted as a platform default.
+
+## 7. Common GPU estimate (INFERENCE)
 
 Model: scale the T4 measured per-algorithm value by the GPU ed25519 estimate,
 normalized to T4 ed25519 (6.51). This assumes the algorithm mix scales with the
@@ -131,39 +140,32 @@ same INT32 issue behavior; **±25–35%**, not a measurement.
 | RTX 4090 | 33.5 | 17.47 | 11.96 | 11.78 | 4.35 | 0.581 |
 | RTX 5090 | 84.7 | 44.17 | 30.25 | 29.80 | 11.00 | 1.47 |
 
-## 7. Apple GPU estimate (INFERENCE)
+## 8. Apple GPU estimate (INFERENCE)
 
 M4 Pro is **MEASURED**; other rows are scaled by GPU-core count and an
-architecture factor. Bandwidth, thermal limits and Metal/OpenCL differences
-make these ±30–40%. Use `--backend opencl` on M4 Pro for the measured fast path;
-the table uses the **Metal** measured baseline, so OpenCL is ~2.5–4.7x higher
-for the 2 algorithms tested.
+architecture factor. Bandwidth, thermal limits and backend differences make
+these ±30–40%. The M4 Pro row uses the post-fix Metal path.
 
 | Apple GPU | Factor vs M4 Pro | Ed25519 | Cv25519 | NIST P-521 | Brainpool P-512 | RSA-2048 | RSA-4096 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| M4 (10-core) | 0.60 | 0.47 | 0.40 | 0.35 | 0.35 | 0.23 | 0.052 |
-| M4 Pro (16-core, measured) | 1.00 | 0.78 | 0.66 | 0.58 | 0.59 | 0.39 | 0.086 |
-| M4 Max (40-core) | 2.25 | 1.75 | 1.49 | 1.31 | 1.32 | 0.88 | 0.193 |
-| M3 Max (40-core) | 2.05 | 1.60 | 1.36 | 1.20 | 1.20 | 0.80 | 0.176 |
-| M2 Ultra (76-core) | 3.42 | 2.66 | 2.27 | 2.00 | 2.00 | 1.33 | 0.294 |
-| M1 Max (32-core) | 1.30 | 1.01 | 0.86 | 0.76 | 0.76 | 0.51 | 0.112 |
+| M4 (10-core) | 0.60 | 2.26 | 1.25 | 0.84 | 0.84 | 0.50 | 0.156 |
+| M4 Pro (16-core, measured) | 1.00 | 3.77 | 2.08 | 1.41 | 1.41 | 0.84 | 0.260 |
+| M4 Max (40-core) | 2.25 | 8.47 | 4.67 | 3.17 | 3.17 | 1.89 | 0.585 |
+| M3 Max (40-core) | 2.05 | 7.72 | 4.25 | 2.89 | 2.89 | 1.72 | 0.533 |
+| M2 Ultra (76-core) | 3.42 | 12.88 | 7.10 | 4.81 | 4.81 | 2.87 | 0.889 |
+| M1 Max (32-core) | 1.30 | 4.89 | 2.70 | 1.83 | 1.83 | 1.09 | 0.338 |
 
-## 8. Completeness audit
+## 9. Remaining data gaps
 
-This is **not** an exhaustive ablation matrix. Missing or incomplete items:
+The bug fix and the post-fix all-algorithm Metal baseline are complete. The
+following are still **not measured**, and should not be presented as covered:
 
 - **CUDA**: block 128/512/1024 not ABBA-paired (only initial sequential runs);
   LOP3/funnel only measured on ed25519/cv25519; slots only ed25519/cv25519;
   early-exit only selected algorithms; no 1-way/4-way ILP, grid multiplier,
   maxrregcount/launch-bounds, shared-W staging, or 32-bit/full-body loop
   experiment; ed448/cv448/v6 not measured on T4.
-- **Metal**: only block 128/256, early and slots on ed25519/cv25519; no
-  all-algorithm option matrix, no 512/1024 block sweep, no Metal-specific
-  codegen comparison beyond OpenCL, and no Metal/CPU comparison.
-- **Critical gap**: `--backend auto` selects Metal on macOS, but OpenCL is
-  4.75x (ed25519) and 2.54x (cv25519) faster on this M4 Pro. Metal must be
-  fixed or the auto policy changed before claiming the Apple path is optimal.
-
-What is solid: the T4 ed25519/cv25519 codegen/early/slot/slot-size results,
-T4 multi-chunk early/compact results, the full M4 Pro Metal algorithm baseline,
-and the Metal/OpenCL gap.
+- **Metal**: block 512/1024 and per-algorithm early/slots not measured; the
+  post-fix table uses one ABBA block per algorithm.
+- **Hardware estimates** are INFERENCE, not measured; M4/M4 Max/M3 Max/M2 Ultra
+  and NVIDIA rows have no direct run.

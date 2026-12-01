@@ -730,6 +730,10 @@ void test_generated_metal_kernel_on_cpu() {
                   !has_substr(msl, "lop3.b32") && !has_substr(msl, "__all_sync("),
               tc.name + " contains no CUDA-only primitives");
         if (!sha256) {
+            check(has_substr(msl, "#pragma clang loop unroll(full)"),
+                  tc.name + " uses Metal's full-unroll pragma for the schedule");
+            check(!has_substr(msl, "#pragma unroll\n"),
+                  tc.name + " does not leave the CUDA unroll pragma in MSL");
             check(has_substr(msl, "const u64 loop_end = (total64 + 63UL) & ~63UL;"),
                   tc.name + " rounds loop_end to 64 (2-way ILP x 32 SIMD lanes)");
             check(has_substr(msl, "static inline u32 rotl32(u32 x, u32 n) {\n    return rotate(x, n);"),
