@@ -1,0 +1,81 @@
+{
+  "environment": {
+    "device": "Tesla T4",
+    "method": "12 s runs, 2 rounds, block1024 follow-up"
+  },
+  "results": {
+    "ed448": {
+      "samples": {
+        "default": [
+          1580000000,
+          1550000000
+        ],
+        "block1024": [
+          null,
+          null
+        ]
+      },
+      "median_ghs": {
+        "default": 1565000000,
+        "block1024": null
+      },
+      "default_over_block1024": null,
+      "block1024_status": "CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES"
+    },
+    "cv448": {
+      "samples": {
+        "default": [
+          1510000000,
+          1500000000
+        ],
+        "block1024": [
+          null,
+          null
+        ]
+      },
+      "median_ghs": {
+        "default": 1505000000,
+        "block1024": null
+      },
+      "default_over_block1024": null,
+      "block1024_status": "CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES"
+    },
+    "ed25519-v6": {
+      "samples": {
+        "default": [
+          2500000000,
+          2470000000
+        ],
+        "block1024": [
+          null,
+          null
+        ]
+      },
+      "median_ghs": {
+        "default": 2485000000,
+        "block1024": null
+      },
+      "default_over_block1024": null,
+      "block1024_status": "CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES"
+    },
+    "x25519-v6": {
+      "samples": {
+        "default": [
+          2470000000,
+          2440000000
+        ],
+        "block1024": [
+          null,
+          null
+        ]
+      },
+      "median_ghs": {
+        "default": 2455000000,
+        "block1024": null
+      },
+      "default_over_block1024": null,
+      "block1024_status": "CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES"
+    }
+  },
+  "note": "T4 SHA-256 kernels cannot launch 1024 threads (CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES); 256 and 512 are valid."
+}

@@ -14,10 +14,10 @@ Final defaults: fused SHA-1 kernel, warp-ballot Round-75 early exit (`auto`: ON 
 
 | Change | Measured effect on T4 | Evidence |
 |---|---:|---|
-| One slot vs two | **+2.9%** (ed25519 and cv25519) | §2.2 |
-| LOP3 enabled (vs disabled) | **+8.7%** | §2.3.1 |
-| Funnel shift enabled (vs disabled) | **+10.9%** | §2.3.1 |
-| Both LOP3 + funnel enabled (vs both disabled) | **+13.6%** | §2.3.1 |
+| One slot vs two | **+2.9%** (ed25519 and cv25519); mixed on other curves | §2.2, §2.3.3 |
+| LOP3 enabled (vs disabled) | **+5.9% to +8.7%** | §2.3.1, §2.3.3 |
+| Funnel shift enabled (vs disabled) | **+5.6% to +10.9%** | §2.3.1, §2.3.3 |
+| Both LOP3 + funnel enabled (vs both disabled) | **+6.5% to +13.6%** | §2.3.1, §2.3.3 |
 | Warp-ballot Round-75 (vs off, ed25519) | **+1% to +10.5%, session-dependent** | §2.1, §2.3.2 |
 | Thread-level guard (vs warp, ed25519) | **-6.1%** (not adopted) | §2.3.2 |
 | V0 `740efd8` → final default | **≈1.86x** (3.546 → 6.6 GH/s) | §1, §2.2 |
@@ -164,6 +164,28 @@ a precise gain. For cv25519 the differences are small and session-dependent. The
 (warp on for ed25519, off for cv25519) stays conservative; `thread` remains an explicit
 experiment. Raw samples are in
 [`bench/results/t4-early-exit-ablation-20261201.json`](../bench/results/t4-early-exit-ablation-20261201.json).
+
+### 2.3.3 All-22 coverage
+
+The later interleaved run covers all **22** algorithms, including the ECDH subkey
+aliases and the RFC 9580 v6 rows. LOP3/funnel remained a clear win on ed25519
+(5–6% each, 6.5% together); the other curves moved by at most a few percent and
+several RSA rows were dominated by short-run keygen/JIT noise. The 5 s,
+two-round run is recorded in
+[`t4-codegen-block-all-20261201.json`](../bench/results/t4-codegen-block-all-20261201.json)
+and
+[`t4-codegen-block-extra-20261201.json`](../bench/results/t4-codegen-block-extra-20261201.json).
+
+Block 128/512/1024 was also measured for all 22 algorithms. Non-RSA rows were
+within roughly ±5%; 256 remained the default; RSA-3072/4096 showed large but
+unstable deviations from 2 s keygen/JIT. The full table is in
+[`performance-matrix.md`](performance-matrix.md#51-all-algorithm-codegen-and-block-coverage).
+
+Early-exit and slot coverage now includes all 22 algorithms. The two-slot
+variant helped several two-chunk ECDH curves by 2–5% and the v6 rows by ~2%, but
+ed25519 still favored one slot, and the Metal slot sweep favored one slot
+throughout. The default remains one slot; the per-algorithm table is in
+[`performance-matrix.md`](performance-matrix.md#t4-all-algorithm-short-sweeps).
 
 ## 3. Final-version GPU estimates
 

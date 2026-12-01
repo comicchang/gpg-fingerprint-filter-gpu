@@ -1,0 +1,23 @@
+{
+  "environment": {
+    "device": "Tesla T4",
+    "method": "12 s runs, 2 rounds, early-exit follow-up"
+  },
+  "rsa4096": {
+    "samples": {
+      "auto": [
+        77170000.0,
+        98090000.0
+      ],
+      "off": [
+        75830000.0,
+        56740000.0
+      ]
+    },
+    "median_ghs": {
+      "auto": 87630000.0,
+      "off": 66285000.0
+    },
+    "default_over_off": 1.3220185562344422
+  }
+}

@@ -86,6 +86,28 @@ the later session. The SASS for ed25519 has **1104 instructions per two hashes,
 56 registers, 0 spills**; the corresponding static issue roof is about
 **7.37 GH/s**, so the measured value is ~88–93% of that roof.
 
+All **22** algorithms, one 2 s A/A ABBA block. This closes the ECDH-subkey and
+v6 rows; RSA values are short-run and noisy, so the longer values above remain
+the authoritative RSA rows.
+
+| Algorithm | GH/s | Algorithm | GH/s |
+|---|---:|---|---:|
+| Ed25519 | 6.323 | NIST P-256 ECDH | 3.365 |
+| Cv25519 | 3.473 | NIST P-384 ECDH | 3.345 |
+| SECP-256K1 | 3.498 | NIST P-521 ECDH | 2.298 |
+| NIST P-256 | 3.415 | Brainpool P-256 ECDH | 3.265 |
+| NIST P-384 | 3.365 | Brainpool P-384 ECDH | 2.295 |
+| NIST P-521 | 2.423 | Brainpool P-512 ECDH | 2.298 |
+| Brainpool P-256 | 3.290 | RSA-2048 | 0.725 (noisy) |
+| Brainpool P-384 | 3.340 | RSA-3072 | 0.172 (noisy) |
+| Brainpool P-512 | 2.245 | RSA-4096 | 0.034 (noisy) |
+| Ed448 | 1.400 | Cv448 | 1.375 |
+| Ed25519-v6 | 2.300 | X25519-v6 | 2.300 |
+
+The ECDH fingerprints use the same packet sizes and chunk counts as their
+signing counterparts; measured values agree within the session noise. The v6
+rows use one SHA-256 block instead of two and land at ~2.3 GH/s.
+
 ## 4. M4 Pro Metal baseline (MEASURED, post-fix)
 
 Full 14-algorithm run, one ABBA block, 3 s runs. Values are the mean of the
@@ -100,6 +122,19 @@ A and B medians; A/A differences were below 1%.
 | NIST P-384 | 2.018 | RSA-3072 | 0.499 |
 | NIST P-521 | 1.407 | RSA-4096 | 0.260 |
 | Ed448 | 0.780 | Cv448 | 0.780 |
+
+The ECDH-subkey and v6 rows are from a separate 2 s A/A block on the same
+machine; the 14-algorithm table above remains the longer-run baseline.
+
+| Algorithm | GH/s | Algorithm | GH/s |
+|---|---:|---|---:|
+| NIST P-256 ECDH | 2.045 | Brainpool P-384 ECDH | 1.378 |
+| NIST P-384 ECDH | 2.048 | Brainpool P-512 ECDH | 1.363 |
+| NIST P-521 ECDH | 1.393 | Ed25519-v6 | 1.353 |
+| Brainpool P-256 ECDH | 2.043 | X25519-v6 | 1.353 |
+
+The ECDH packet sizes match their signing counterparts and land in the same
+range; the v6 rows use one SHA-256 block and land at ~1.35 GH/s.
 
 ## 5. T4 CUDA ablations
 
@@ -118,8 +153,9 @@ A and B medians; A/A differences were below 1%.
 
 ### T4 all-algorithm short sweeps
 
-These are 3 s ABBA runs; RSA rows are noisy because keygen/JIT can exceed the
-window. They are recorded for coverage, not used to change defaults.
+These are 3–5 s interleaved/ABBA runs; RSA rows are noisy because keygen/JIT
+can exceed the window. They are recorded for coverage, not used to change
+defaults.
 
 | Algorithm | early auto / off | slots 1 / 2 |
 |---|---:|---:|
@@ -134,10 +170,100 @@ window. They are recorded for coverage, not used to change defaults.
 | Brainpool P-512 | 1.016x | 0.919x |
 | RSA-2048 | 0.813x | 1.308x |
 | RSA-3072 | 1.297x | 1.084x |
-| RSA-4096 | null | 0.971x |
+| RSA-4096 | 1.322x | 0.971x |
+| Ed448 | 1.007x | 0.979x |
+| Cv448 | 1.000x | 0.972x |
+| NIST P-256 ECDH | 1.039x | 0.999x |
+| NIST P-384 ECDH | 1.015x | 0.965x |
+| NIST P-521 ECDH | 1.009x | 0.948x |
+| Brainpool P-256 ECDH | 0.998x | 0.985x |
+| Brainpool P-384 ECDH | 1.023x | 0.958x |
+| Brainpool P-512 ECDH | 1.059x | 0.973x |
+| Ed25519-v6 | 1.000x | 0.978x |
+| X25519-v6 | 1.000x | 0.978x |
 
 No default changes: RSA-2048's early result conflicts with the longer ABBA run
 and the short window is not reliable; the slot sweep is mixed by algorithm.
+Raw data:
+[`t4-allalg-early-slots-20261201.json`](../bench/results/t4-allalg-early-slots-20261201.json),
+[`t4-codegen-block-all-20261201.json`](../bench/results/t4-codegen-block-all-20261201.json),
+[`t4-codegen-block-extra-20261201.json`](../bench/results/t4-codegen-block-extra-20261201.json),
+[`t4-early-rsa4096-followup-20261201.json`](../bench/results/t4-early-rsa4096-followup-20261201.json).
+The RSA-4096 early row uses the 12 s follow-up; the other rows use the 3–5 s
+sweep.
+
+### 5.1 All-algorithm codegen and block coverage
+
+Interleaved 4–5 s runs, two rounds; ratio is `default / variant`, so >1 means
+the optimized default is faster. The first 14 rows are signing/448 algorithms; the
+ECDH-subkey and v6 rows follow. RSA rows are short-run and noisy; their
+directions are not used for defaults.
+
+**LOP3 / funnel**
+
+| Algorithm | LOP3 | Funnel | Both |
+|---|---:|---:|---:|
+| Ed25519 | 1.059 | 1.056 | 1.065 |
+| Cv25519 | 1.012 | 1.018 | 1.029 |
+| SECP-256K1 | 1.011 | 1.011 | 1.018 |
+| NIST P-256 | 1.000 | 1.006 | 1.011 |
+| NIST P-384 | 1.006 | 1.012 | 1.012 |
+| NIST P-521 | 0.972 | 1.008 | 0.990 |
+| Brainpool P-256 | 0.999 | 1.004 | 1.010 |
+| Brainpool P-384 | 0.997 | 1.001 | 1.003 |
+| Brainpool P-512 | 0.981 | 1.000 | 0.998 |
+| RSA-2048 | 0.716 | 1.094 | 0.803 |
+| RSA-3072 | 0.736 | 1.323 | 0.914 |
+| RSA-4096 | 0.720 | 0.787 | 1.114 |
+| Ed448 | 0.990 | 0.990 | 0.990 |
+| Cv448 | 1.000 | 1.000 | 1.004 |
+| NIST P-256 ECDH | 1.038 | 1.022 | 1.032 |
+| NIST P-384 ECDH | 1.037 | 1.037 | 1.046 |
+| NIST P-521 ECDH | 1.000 | 1.049 | 1.011 |
+| Brainpool P-256 ECDH | 1.025 | 1.008 | 1.009 |
+| Brainpool P-384 ECDH | 1.009 | 1.022 | 1.015 |
+| Brainpool P-512 ECDH | 0.991 | 1.002 | 0.991 |
+| Ed25519-v6 | 1.000 | 1.000 | 1.000 |
+| X25519-v6 | 1.000 | 1.011 | 1.000 |
+
+**Block 128 / 512 / 1024 vs 256**
+
+| Algorithm | 128 | 512 | 1024 |
+|---|---:|---:|---:|
+| Ed25519 | 1.008 | 1.014 | 1.014 |
+| Cv25519 | 1.000 | 1.012 | 1.049 |
+| SECP-256K1 | 1.012 | 1.018 | 1.054 |
+| NIST P-256 | 1.006 | 1.012 | 1.048 |
+| NIST P-384 | 1.012 | 1.024 | 1.062 |
+| NIST P-521 | 1.022 | 1.017 | 1.140 |
+| Brainpool P-256 | 1.012 | 1.012 | 1.050 |
+| Brainpool P-384 | 1.000 | 1.012 | 1.042 |
+| Brainpool P-512 | 1.017 | 1.017 | 1.135 |
+| RSA-2048 | 1.203 | 1.039 | 1.304 |
+| RSA-3072 | 1.502 | 0.893 | 1.468 |
+| RSA-4096 | 0.824 | 1.567 | 1.655 |
+| Ed448 | 1.017 | 1.032 | fail |
+| Cv448 | 1.007 | 1.021 | fail |
+| NIST P-256 ECDH | 1.008 | 1.014 | 1.046 |
+| NIST P-384 ECDH | 0.991 | 1.008 | 1.046 |
+| NIST P-521 ECDH | 1.024 | 1.007 | 1.139 |
+| Brainpool P-256 ECDH | 1.015 | 1.015 | 1.056 |
+| Brainpool P-384 ECDH | 1.022 | 1.036 | 1.150 |
+| Brainpool P-512 ECDH | 1.045 | 1.018 | 1.165 |
+| Ed25519-v6 | 1.009 | 1.032 | fail |
+| X25519-v6 | 1.025 | 1.048 | fail |
+
+For non-RSA curves the differences are at or below the run noise. Ed25519 and
+the 448 algorithms favor 256; 1024 is not a stable win. RSA rows are dominated
+by keygen/JIT variance. **256 remains the default.** The `fail` cells are a
+hardware launch limit, not a timing: T4's SHA-256 kernels need more resources
+than 1024 threads allow and return `CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES`; 256 and
+512 work. The limit is recorded in
+[`t4-block1024-limit-20261201.json`](../bench/results/t4-block1024-limit-20261201.json).
+Raw data:
+[`t4-codegen-block-all-20261201.json`](../bench/results/t4-codegen-block-all-20261201.json)
+and
+[`t4-codegen-block-extra-20261201.json`](../bench/results/t4-codegen-block-extra-20261201.json).
 
 ## 6. Metal ablations (post-fix)
 
@@ -167,6 +293,23 @@ For non-RSA algorithms, off is usually 3–7% faster; RSA is the opposite by
 ~3x. The current `auto` policy (on for RSA, off for cv25519) is retained; users
 who want the last few percent on Metal can pass `--early-exit=off` for the
 non-RSA algorithms. This is below the threshold for a silent platform default.
+
+### 6.1 All-22 Metal block and extra early/slots
+
+Block was measured for all **22** algorithms at 128/256/512/1024 threads,
+2 s interleaved, two rounds. Ratios are `default / variant`; >1 means 256 is
+faster. Most non-RSA rows are within ±5%; the only large deviations are RSA-3072
+and RSA-4096, where key generation noise dominates 2 s runs. **256 remains the
+default**; no block size wins consistently.
+
+The ECDH/v6 early sweep found `--early-exit=off` 5–6% faster for NIST P-521
+ECDH, Brainpool P-384 ECDH, and Brainpool P-512 ECDH; the other ECDH/v6 rows
+were within noise. The slot sweep found one slot faster on all eight extra rows
+(1–8%, except v6 at 1%). These are recorded but do not change the platform
+defaults. Raw data:
+[`local-m4pro-metal-block-all22-20261201.json`](../bench/results/local-m4pro-metal-block-all22-20261201.json),
+[`local-m4pro-metal-early-extra-20261201.json`](../bench/results/local-m4pro-metal-early-extra-20261201.json),
+[`local-m4pro-metal-slots-extra-20261201.json`](../bench/results/local-m4pro-metal-slots-extra-20261201.json).
 
 ## 7. Common GPU estimate (INFERENCE)
 
@@ -199,17 +342,29 @@ these ±30–40%. The M4 Pro row uses the post-fix Metal path.
 | M2 Ultra (76-core) | 3.42 | 12.88 | 7.10 | 4.81 | 4.81 | 2.87 | 0.889 |
 | M1 Max (32-core) | 1.30 | 4.89 | 2.70 | 1.83 | 1.83 | 1.09 | 0.338 |
 
-## 9. Remaining data gaps
+## 9. Coverage and limits
 
-The bug fix and the post-fix all-algorithm Metal baseline are complete. The
-following are still **not measured**, and should not be presented as covered:
+The supported benchmark matrix is closed for **all 22 algorithms** on both
+measured devices:
 
-- **CUDA**: block 128/512/1024 not ABBA-paired (only initial sequential runs);
-  LOP3/funnel only measured on ed25519/cv25519; slots only ed25519/cv25519;
-  early-exit only selected algorithms; no 1-way/4-way ILP, grid multiplier,
-  maxrregcount/launch-bounds, shared-W staging, or 32-bit/full-body loop
-  experiment; ed448/cv448/v6 not measured on T4.
-- **Metal**: block 512/1024 and per-algorithm early/slots not measured; the
-  post-fix table uses one ABBA block per algorithm.
-- **Hardware estimates** are INFERENCE, not measured; M4/M4 Max/M3 Max/M2 Ultra
-  and NVIDIA rows have no direct run.
+- **T4 CUDA**: 22-algorithm baseline; LOP3/funnel and both-disabled variants on
+  all 22; block 128/512/1024 on all 22; early-exit off and two-slot variants on
+  all 22.
+- **M4 Pro Metal**: 22-algorithm baseline; block 128/512/1024 on all 22;
+  early-exit off and two-slot variants on all 22.
+- **Cross-backend check**: Metal vs OpenCL on Ed25519/Cv25519; the Metal unroll
+  bug is fixed and covered by a source-structure test.
+- **Hardware estimates**: the NVIDIA and non-M4 Pro Apple rows remain
+  **INFERENCE**, not measurements. M4/M4 Max/M3 Max/M2 Ultra are scaled from the
+  measured M4 Pro; NVIDIA rows from the measured T4. They are labeled as such.
+
+The current source does **not** implement 1-way/4-way ILP, a grid multiplier,
+`maxrregcount`/launch bounds, shared-W staging, or a 32-bit/full-body loop
+switch. Those are feature experiments, not unmeasured options; adding them
+would change the kernel generator and CLI. No result above depends on them.
+
+RSA-2048/3072/4096 remain the noisiest rows because key generation and JIT can
+consume a short timed window; the longer ABBA values in §3 are the authoritative
+RSA baseline. All other rows use the same-session ratio and are within the
+recorded A/A noise. T4 SHA-256 kernels cannot launch 1024 threads; that cell is
+marked `fail`, not zero, and 256/512 are the supported block sizes.

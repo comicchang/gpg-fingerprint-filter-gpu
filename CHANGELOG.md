@@ -5,6 +5,7 @@ All notable changes to `gpg-fingerprint-filter-gpu` are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Full 22-algorithm performance matrix**: T4 CUDA and M4 Pro Metal baselines, LOP3/funnel, block-size, early-exit and slot sweeps now cover all 22 algorithms, including ECDH-subkey and RFC 9580 v6 rows. Raw JSON and per-algorithm tables are in [`docs/performance-matrix.md`](docs/performance-matrix.md).
 - **Performance & Ablation**: T4 measured V0→V5 table, fusion/early-exit attribution, 64-bit ETA and common-GPU mapping in [`docs/ablation-results.md`](docs/ablation-results.md).
 - **Reproducible early-exit policy**: `--early-exit=auto|on|off`; `auto` keeps Round-75 pruning for ed25519 and disables it for cv25519 based on measured overhead. The single-slot slot-rotation assertion is fixed.
 - **Pipeline and CUDA ablation controls**: `--slots=1|2` isolates the dual-stream pipeline; a fresh T4 measurement showed one slot is ~2.9% faster, so one slot is the new default. `--disable-lop3` and `--disable-funnel` isolate the CUDA LOP3 and funnel-shift codegen paths. `--early-exit=thread` uses a per-thread candidate branch instead of the warp ballot for Round-75 pruning.
