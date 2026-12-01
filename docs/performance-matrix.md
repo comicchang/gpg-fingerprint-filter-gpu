@@ -148,6 +148,7 @@ and the short window is not reliable; the slot sweep is mixed by algorithm.
 | Block 1024 / 256 | 1.0095x | 1.0378x (thermal outlier) | no robust gain; keep 256 |
 | Early auto / off | 0.9844x (off ~1.6% faster) | 0.9976x | small; keep auto, use `--early-exit=off` if desired |
 | Slots 1 / 2 | 1.030x (1 slot) | thermal outlier | keep 1 slot |
+| Slots 1 / 2, all algorithms | 1 slot generally faster; RSA-3072 2-slot outlier | — | keep 1 slot |
 | Metal / OpenCL | 1.018x | 1.242x | Metal is now the faster path |
 
 Metal all-algorithm early sweep (2 s ABBA, auto/off):
