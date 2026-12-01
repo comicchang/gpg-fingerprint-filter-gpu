@@ -117,6 +117,8 @@ A and B medians; A/A differences were below 1%.
 | Experiment | Ed25519 | Cv25519 | Decision |
 |---|---:|---:|---|
 | Block 128 / 256 | 1.0013x | 1.0024x | within noise; keep 256 |
+| Block 512 / 256 | 1.0040x | 1.0000x | within noise; keep 256 |
+| Block 1024 / 256 | 1.0095x | 1.0378x (thermal outlier) | no robust gain; keep 256 |
 | Early auto / off | 0.9844x (off ~1.6% faster) | 0.9976x | small; keep auto, use `--early-exit=off` if desired |
 | Slots 1 / 2 | 1.030x (1 slot) | thermal outlier | keep 1 slot |
 | Metal / OpenCL | 1.018x | 1.242x | Metal is now the faster path |
