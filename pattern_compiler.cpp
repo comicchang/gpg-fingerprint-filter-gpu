@@ -1815,6 +1815,19 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
     return ss.str();
 }
 
+// Metal's clang front end does not honor CUDA's `#pragma unroll` spelling. Without full
+// unrolling, the rolling wA/wB arrays stay in thread-local memory and the schedule becomes a
+// dynamic-index loop, which measured ~4.7x slower than OpenCL on M4 Pro.
+static std::string rewrite_metal_unroll(std::string source) {
+    const std::string cuda_pragma = "#pragma unroll";
+    const std::string metal_pragma = "#pragma clang loop unroll(full)";
+    for (size_t pos = 0; (pos = source.find(cuda_pragma, pos)) != std::string::npos;
+         pos += metal_pragma.size()) {
+        source.replace(pos, cuda_pragma.size(), metal_pragma);
+    }
+    return source;
+}
+
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
                                   const CompiledPattern &compiled) {
     if (compiled.sha256) {
@@ -1822,7 +1835,9 @@ std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
         // emitted source is identical for n_chunk 1 and 2: either value is a safe cache key.
         if (n_chunk < 1 || n_chunk > 2)
             throw std::runtime_error("SHA-256 (v6/v5) patterns require n_chunk 1 or 2");
-        return generate_sha256_fused_kernel(dialect_of(backend), compiled);
+        std::string source = generate_sha256_fused_kernel(dialect_of(backend), compiled);
+        return backend == GpuBackendKind::Metal ? rewrite_metal_unroll(std::move(source))
+                                               : std::move(source);
     }
 
     if (n_chunk < 1 || n_chunk > 11)
@@ -2581,7 +2596,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         ss << "        if (offA > 0xFFFFFFFFu - step) break;\n        offA += step;\n";
     }
     ss << "    }\n}\n";
-    return ss.str();
+    return metal ? rewrite_metal_unroll(ss.str()) : ss.str();
 }
 
 std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled) {
