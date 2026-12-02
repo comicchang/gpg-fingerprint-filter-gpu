@@ -69,26 +69,28 @@ Ablation variants are controlled via **compile-time preprocessor macros** (`CXXF
 
 ---
 
-## 4. Cross-Hardware Scaling & `x{N}` Vanity ETA (`N` Identical Hex Digits)
+## 4. Cross-Hardware Scaling & 16-Hex Vanity ETA (`x{16}` vs Exact `16-Hex`)
 
 Unmeasured GPUs and Macs are scaled from **measured Tesla T4 (`6.6 GH/s` Ed25519)** and **measured Apple M4 Pro (`3.77 GH/s` Ed25519)** via `SMs/CUs × Boost Clock × INT32_per_SM` (`64` for Turing/Ampere/Ada, `128` for Blackwell `RTX 5090`, `0.85` wave factor for AMD RDNA; **±25–35%**).
 
-For an **$N$-identical-hex vanity suffix `x{N}`** (`0{N}|1{N}|...|f{N}`), expected hashes are **$E[H] = 16^{N-1} = 2^{4(N-1)}$** (a fixed $N$-hex literal requires $\times 16$ more hashes):
+- **`x{N}` ($N$ identical hex digits, `0{N}|..|f{N}`)**: $16$ valid strings out of $16^N \implies E[H] = 16^{N-1} = 2^{4(N-1)}$ (**`60.0 bits`** for `x{16}`, $1.153 \times 10^{18}$ hashes).
+- **Exact $N$-hex (`== given value`, e.g. `8888888888888888` or `deadbeefdeadbeef`)**: $1$ valid string out of $16^N \implies E[H] = 16^N = 2^{4N}$ (**`64.0 bits`** for 16-hex, $1.845 \times 10^{19}$ hashes — exactly `×16` slower than `x{16}`).
+- *(Contrast: `[0-9]{16}` — any 16 decimal digits merely excluding `a–f` — has probability $(10/16)^{16}$, i.e. only **`10.85 bits` / ~1,845 hashes**).*
 
-| Device | Spec | Ed25519 | `x{10}` (`36-bit`) | `x{12}` (`44-bit`) | `x{14}` (`52-bit`) | `x{16}` (`60-bit`, 16-Same Hex) |
+| Device | Spec | Ed25519 | `x{10}` (`36-bit`) | `x{12}` (`44-bit`) | `x{16}` (`60-bit`, 16-Same) | `16-Hex == Given` (`64-bit`) |
 |---|---|---:|---:|---:|---:|---:|
-| **M4 Pro CPU* (★ Measured)** | 12 Threads | 0.103 GH/s | 11 min | 47 hr | 1.4 yr | 354 yr |
-| **Apple M4 (≈ Scaled)** | 10C Metal | ~2.26 GH/s | 30 s | 2.2 hr | 23 d | 16 yr (5,905 d) |
-| **M4 Pro Metal* (★ Measured)** | 16C Metal | **3.77 GH/s** | **18 s** | **1.3 hr** | **14 d** | **9.7 yr (3,540 d)** |
-| **RTX 3060 (≈ Scaled)** | 28 SM · 1.78 GHz | ~5.2 GH/s | 13 s | 56 min | 10 d | 7.0 yr (2,566 d) |
-| **RTX 4060 / RX 6600 (≈)** | 24 SM / 28 CU | ~6.1 GH/s | 11 s | 48 min | 8.5 d | 6.0 yr (2,188 d) |
-| **Tesla T4 / 3060 Ti (★)** | 40 SM · 1.59 GHz | **6.6 GH/s** | **10 s** | **44 min** | **7.9 d** | **5.5 yr (2,022 d)** |
-| **Apple M4 Max (≈ Scaled)** | 40C Metal | ~8.5 GH/s | 8.1 s | 35 min | 6.1 d | 4.3 yr (1,575 d) |
-| **RTX 3080 / 4070 (≈)** | 68 / 46 SM | ~12.0 GH/s | 5.7 s | 24 min | 4.3 d | 3.0 yr (1,112 d) |
-| **M2 Ultra / RX 7800 XT (≈)** | 76C / 60 CU | ~12.9 GH/s | 5.3 s | 23 min | 4.0 d | 2.8 yr (1,034 d) |
-| **RTX 4080S / RX 7900 XTX** | 80 SM / 96 CU | ~21.2 GH/s | 3.2 s | 14 min | 2.5 d | 1.7 yr (629 d) |
-| **RTX 4090 (≈ Scaled)** | 128 SM · 2.52 GHz | ~33.5 GH/s | 2.1 s | 8.8 min | 37 hr | **398 d (~1.1 yr)** |
-| **RTX 5090 (≈ Scaled)** | 170 SM · 2.40 GHz | ~84.7 GH/s | 0.8 s | 3.5 min | 15 hr | **158 d (~5.2 mo)** |
+| **M4 Pro CPU* (★ Measured)** | 12 Threads | 0.103 GH/s | 11 min | 47 hr | 354 yr | 5,664 yr |
+| **Apple M4 (≈ Scaled)** | 10C Metal | ~2.26 GH/s | 30 s | 2.2 hr | 16.2 yr (5,905 d) | 259 yr (94,482 d) |
+| **M4 Pro Metal* (★ Measured)** | 16C Metal | **3.77 GH/s** | **18 s** | **1.3 hr** | **9.7 yr (3,540 d)** | **155 yr (56,645 d)** |
+| **RTX 3060 (≈ Scaled)** | 28 SM · 1.78 GHz | ~5.2 GH/s | 13 s | 56 min | 7.0 yr (2,566 d) | 112 yr (41,055 d) |
+| **RTX 4060 / RX 6600 (≈)** | 24 SM / 28 CU | ~6.1 GH/s | 11 s | 48 min | 6.0 yr (2,188 d) | 96 yr (35,001 d) |
+| **Tesla T4 / 3060 Ti (★)** | 40 SM · 1.59 GHz | **6.6 GH/s** | **10 s** | **44 min** | **5.5 yr (2,022 d)** | **88.6 yr (32,349 d)** |
+| **Apple M4 Max (≈ Scaled)** | 40C Metal | ~8.5 GH/s | 8.1 s | 35 min | 4.3 yr (1,575 d) | 69 yr (25,207 d) |
+| **RTX 3080 / 4070 (≈)** | 68 / 46 SM | ~12.0 GH/s | 5.7 s | 24 min | 3.0 yr (1,112 d) | 49 yr (17,792 d) |
+| **M2 Ultra / RX 7800 XT (≈)** | 76C / 60 CU | ~12.9 GH/s | 5.3 s | 23 min | 2.8 yr (1,034 d) | 45 yr (16,551 d) |
+| **RTX 4080S / RX 7900 XTX** | 80 SM / 96 CU | ~21.2 GH/s | 3.2 s | 14 min | 1.7 yr (629 d) | 27.6 yr (10,071 d) |
+| **RTX 4090 (≈ Scaled)** | 128 SM · 2.52 GHz | ~33.5 GH/s | 2.1 s | 8.8 min | **398 d (~1.1 yr)** | **17.4 yr (6,373 d)** |
+| **RTX 5090 (≈ Scaled)** | 170 SM · 2.40 GHz | ~84.7 GH/s | 0.8 s | 3.5 min | **158 d (~5.2 mo)** | **6.9 yr (2,521 d)** |
 
 ---
 

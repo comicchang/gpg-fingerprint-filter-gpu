@@ -77,15 +77,16 @@ Baseline vanity definition: **$N$ identical hex digits** (`x{N}` in the Pattern 
   <img src="docs/assets/vanity-eta-matrix.svg" alt="Expected Time for N-Identical-Hex Vanity Fingerprints Across Platforms" width="100%">
 </p>
 
-| Vanity Length (`x{N}`) | Difficulty (`E[H]`) | M4 Pro CPU* (`103 MH/s`) | M4 Pro Metal* (`3.77 GH/s`) | Tesla T4 (`6.6 GH/s`) | RX 7900 XTX (`~21.2 GH/s`) | RTX 4090 (`~33.5 GH/s`) | RTX 5090 (`~84.7 GH/s`) |
+| Pattern | Difficulty (`E[H]`) | M4 Pro CPU* (`103 MH/s`) | M4 Pro Metal* (`3.77 GH/s`) | Tesla T4 (`6.6 GH/s`) | RX 7900 XTX (`~21.2 GH/s`) | RTX 4090 (`~33.5 GH/s`) | RTX 5090 (`~84.7 GH/s`) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| **`x{8}`** (8-same hex) | `28-bit` ($2.68 \times 10^8$) | 2.6 s | 71 ms | 41 ms | 13 ms | 8 ms | 3 ms |
-| **`x{10}`** (10-same hex) | `36-bit` ($6.87 \times 10^{10}$) | 11 min | 18 s | 10 s | 3.2 s | 2.1 s | 0.8 s |
-| **`x{12}`** (12-same hex) | `44-bit` ($1.76 \times 10^{13}$) | 47 hr | 1.3 hr | 44 min | 14 min | 8.8 min | 3.5 min |
-| **`x{14}`** (14-same hex) | `52-bit` ($4.50 \times 10^{15}$) | 1.4 yr | 14 d | 7.9 d | 2.5 d | 37 hr | 15 hr |
-| **`x{16}`** (16-same hex) | `60-bit` ($1.15 \times 10^{18}$) | 354 yr | 9.7 yr | 5.5 yr (2,022 d) | 1.7 yr (629 d) | **398 d (~1.1 yr)** | **158 d (~5.2 mo)** |
+| **`x{8}`** (8-same hex) | `28.0 bits` ($16^7 \approx 2.68 \times 10^8$) | 2.6 s | 71 ms | 41 ms | 13 ms | 8 ms | 3 ms |
+| **`x{10}`** (10-same hex) | `36.0 bits` ($16^9 \approx 6.87 \times 10^{10}$) | 11 min | 18 s | 10 s | 3.2 s | 2.1 s | 0.8 s |
+| **`x{12}`** (12-same hex) | `44.0 bits` ($16^{11} \approx 1.76 \times 10^{13}$) | 47 hr | 1.3 hr | 44 min | 14 min | 8.8 min | 3.5 min |
+| **`x{14}`** (14-same hex) | `52.0 bits` ($16^{13} \approx 4.50 \times 10^{15}$) | 1.4 yr | 14 d | 7.9 d | 2.5 d | 37 hr | 15 hr |
+| **`x{16}`** (16-same hex) | `60.0 bits` ($16^{15} \approx 1.15 \times 10^{18}$) | 354 yr | 9.7 yr | 5.5 yr (2,022 d) | 1.7 yr (629 d) | **398 d (~1.1 yr)** | **158 d (~5.2 mo)** |
+| **16-hex `== given`** (`deadbeefdeadbeef`) | `64.0 bits` ($16^{16} \approx 1.84 \times 10^{19}$) | 5,664 yr | 155 yr | 89 yr (32,349 d) | 28 yr (10,071 d) | **17.4 yr (6,373 d)** | **6.9 yr (2,521 d)** |
 
-- **Fixed $N$-hex literal (`deadbeef` vs `x{8}`)**: Only 1 out of $16^N$ strings matches instead of 16, so multiply the `x{N}` time by **`×16`** (equivalent to the `x{N+1}` row in the chart above).
+- **`x{N}` (`4(N−1)` bits) vs Exact $N$-hex literal (`4N` bits)**: `x{N}` accepts all 16 single-digit runs (`0{N}|..|f{N}`), whereas a fixed literal (like `8888888888888888` or `deadbeefdeadbeef`) accepts only 1 string out of $16^N$ (**`+4 bits` / `×16` time**). Note that `[0-9]{16}` (*any* 16 decimal digits, merely excluding `a–f`) is only **`10.85 bits`** ($(16/10)^{16} \approx 1,845$ hashes, `< 1 ms`).
 - **OR-clauses (`x{12}|(xy){6}|deadbeefcafe`)**: Combine multiple patterns in one pass with zero extra hash cost to divide wait time linearly.
 
 ---

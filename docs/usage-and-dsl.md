@@ -43,17 +43,17 @@ Matched keys are verified on the CPU and written atomically (`O_EXCL` / `CREATE_
 
 Plain patterns match the **suffix** (end) of the fingerprint by default.
 
-| Syntax | Meaning | Example | Difficulty (`bits`) |
+| Syntax | Meaning | Example | Difficulty (`--dry-run` on v4) |
 |---|---|---|---|
-| `0-9`, `a-f` | Literal hex digit (case-insensitive) | `deadbeef` | `32.0 bits` ($16^8$) |
-| `g-z` | Backreference variable (same letter = same hex digit) | `x{8}`, `(xy){4}`, `xxxxa{4}` | `28.0 bits` for `x{8}` ($16^7$) |
-| `.` or `?` | Single-nibble wildcard (any hex digit, no binding) | `dead..beef` | `32.0 bits` |
-| `[...]` | Character class with ranges and `^` negation | `[0-9]{12}`, `[^a-f]{8}` | `~39.9 bits` for `[0-9]{12}` |
-| `(...)` & `{N}` | Nested grouping and exact repetition | `((ab){2}c){2}` | `40.0 bits` |
-| `^` / `$` / `*` | Prefix (`^p`), suffix (`p$`), both (`^p*s$`), substring (`*p*`) | `^dead*beef$`, `*cafe*` | varies |
-| `@asc(N)` / `@desc(N)` | Strictly ascending / descending hex run (`N` in `2..16`) | `@asc(8)` (`01234567`..`89abcdef`) | `~28.8 bits` (`9` runs of 8) |
-| `@pal(N)` | Hex palindrome of length `N` | `@pal(10)` | `20.0 bits` |
-| `\|` | Logical OR across multiple clauses | `deadbeef\|cafebabe\|x{9}` | $-\log_2(\sum p_i)$ |
+| `0-9`, `a-f` | Literal hex digit (`4 bits` per char) | `deadbeef`, `0123456789abcdef` | `32.00 bits` ($16^8$), `64.00 bits` ($16^{16}$) |
+| `g-z` | Backreference variable (same letter = same hex digit) | `x{8}`, `(xy){4}`, `x{16}` | `28.00 bits` (`x{8}`), `24.00 bits` (`(xy){4}`), `60.00 bits` (`x{16}`) |
+| `.` or `?` | Single-nibble wildcard (`0 bits`, any hex digit) | `dead..beef` | `32.00 bits` ($16^8$) |
+| `[...]` | Character class ($-\log_2(k/16)$ bits per char) | `[0-9]{12}`, `[0-9]{16}`, `[^a-f]{8}` | `8.14 bits` (`[0-9]{12}`), `10.85 bits` (`[0-9]{16}`), `5.42 bits` (`[^a-f]{8}`) |
+| `(...)` & `{N}` | Nested grouping and exact repetition | `((ab){2}c){2}` | `40.00 bits` ($16^{10}$) |
+| `^` / `$` / `*` | Prefix (`^p`), suffix (`p$`), both (`^p*s$`), substring (`*p*`) | `^dead*beef$`, `*cafe*` | `32.00 bits` (`^dead*beef$`), `11.10 bits` (`*cafe*`) |
+| `@asc(N)` / `@desc(N)` | Strictly ascending / descending hex run (`N` in `2..16`) | `@asc(8)` (`01234567`..`89abcdef`) | `28.83 bits` ($16^8 / 9 \approx 4.77 \times 10^8$) |
+| `@pal(N)` | Hex palindrome of length `N` ($4 \lfloor N/2 \rfloor$ bits) | `@pal(10)` | `20.00 bits` ($16^5$) |
+| `\|` | Logical OR across multiple clauses | `deadbeef\|cafebabe\|x{9}` | `30.42 bits` ($16^8 / 3 \approx 1.43 \times 10^9$) |
 
 ### Practical Speed Tips
 
