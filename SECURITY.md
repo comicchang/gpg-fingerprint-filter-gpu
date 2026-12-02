@@ -6,7 +6,7 @@
 
 - **Private key files (`*.gpg`)**: Generated key files contain unencrypted secret key material (`s2k = 0`) with a temporary `NONAME` placeholder User ID so they can be imported into GnuPG and protected with your own passphrase. Output files are created exclusively (`O_EXCL` / `CREATE_NEW`) with `0600` permissions (or user-only DACL on Windows).
 - **No network or telemetry**: The binary makes zero network connections and does not transmit keys, fingerprints, or patterns anywhere.
-- **Passphrase & UID hygiene**: Immediately set a strong passphrase (`gpg --edit-key <FPR> passwd`), add your real UID, and delete the `NONAME` UID after importing (see `README.md`).
+- **Passphrase & UID hygiene**: Immediately set a strong passphrase (`gpg --edit-key <FPR> passwd`), add your real UID, and delete the `NONAME` UID after importing (see [`docs/gpg-import-guide.md`](docs/gpg-import-guide.md)).
 
 ## Reporting a Vulnerability
 

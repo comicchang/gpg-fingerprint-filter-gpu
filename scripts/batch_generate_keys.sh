@@ -23,12 +23,13 @@ if [ -z "$GPU_SPEC" ] || [ -z "$KEY_COUNT" ] || [ -z "$ALGO" ]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 export CUDA_DEVICE_ORDER="${CUDA_DEVICE_ORDER:-PCI_BUS_ID}"
 
 mkdir -m 0700 -p -- "$OUTPUT_FOLDER"
 
 # Single persistent process using native -n <count> and -d <gpu> (no per-key CUDA/NVRTC restart!)
-exec "$SCRIPT_DIR/gpg-fingerprint-filter-gpu" \
+exec "$REPO_ROOT/gpg-fingerprint-filter-gpu" \
     -d "$GPU_SPEC" \
     -n "$KEY_COUNT" \
     -a "$ALGO" \

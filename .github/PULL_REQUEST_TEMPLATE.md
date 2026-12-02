@@ -4,10 +4,10 @@
 
 ## Change Category
 
-- [ ] Key generation / OpenPGP packet format (`gpg_helper.*`, `fast_25519.*`)
-- [ ] Pattern DSL / KernelDialect codegen (`pattern_compiler.*`, `sha1_precomp.*`)
-- [ ] Backend runner / Plugin ABI (`gpu_runner.*`, `*_runner.*`, `key_test.*`)
-- [ ] Cross-platform / Build / CI (`platform_compat.hpp`, `Makefile`, `CMakeLists.txt`, `.github/`)
+- [ ] Key generation / OpenPGP packet format (`src/core/gpg_helper.*`, `src/core/fast_25519.*`)
+- [ ] Pattern DSL / KernelDialect codegen (`src/core/pattern_compiler.*`, `src/core/sha1_precomp.*`)
+- [ ] Backend runner / Plugin ABI (`src/backends/gpu_runner.*`, `src/backends/*_runner.*`)
+- [ ] Cross-platform / Build / CI (`src/core/platform_compat.hpp`, `Makefile`, `CMakeLists.txt`, `.github/`)
 - [ ] Documentation / Tests (`README.md`, `docs/`, `tests/`)
 
 ## Checklist

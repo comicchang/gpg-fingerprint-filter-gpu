@@ -309,13 +309,8 @@ void print_help() {
     printf("                                primary: cv448 to ed448, or x25519-v6 to ed25519-v6.\n");
     printf("                                Without it, these algorithms save raw secret-subkey packets.\n");
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
-    printf("      --early-exit <auto|on|off|thread>\n");
-    printf("                                Round-75 pruning: warp ballot, forced off, or per-thread\n");
-    printf("                                [default: auto; off for cv25519]\n");
-    printf("      --slots <1|2>             Pipeline slots: 1 = single-stream, 2 = dual-stream [default: 1]\n");
-    printf("      --disable-lop3            CUDA ablation: boolean logic instead of LOP3 PTX\n");
-    printf("      --disable-funnel          CUDA ablation: plain shifts instead of __funnelshift_l\n");
-    printf("      --no-unroll-extra         Keep the intermediate SHA-1 chunk loop compact (CUDA/HIP)\n");
+    printf("      --early-exit <auto|on|off> Round-75 SHA-1 warp pruning [default: auto]\n");
+    printf("      --slots <1|2>             In-flight pipeline slots per device [default: 1]\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
     printf("  -h, --help                    Show this help message\n");

@@ -1,5 +1,10 @@
 .git
 .github
+build
+backends
+bench
+docs
+scripts
 *.o
 *.d
 *.out
@@ -7,8 +12,9 @@
 *.pgp
 *.asc
 *.ptx
+*.spv
 gpg-fingerprint-filter-gpu
-tests/test_all
 README.md
-batch_generate_keys.sh
-rename_keys.sh
+CHANGELOG.md
+CONTRIBUTING.md
+SECURITY.md

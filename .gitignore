@@ -1,13 +1,31 @@
-# Build artifacts & intermediate objects
-gpg-fingerprint-filter-gpu
-gpg-fingerprint-filter-gpu.exe
+# 1. Local Secrets, Env, Configs & Generated Key Material (NEVER commit private keys!)
+/.envs/
+.env
+.env.*
+!.env.example
+*.gpg
+*.pgp
+*.asc
+*.key
+
+# 2. Language Virtualenv, Bytecode & Caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 3. Native / Platform Build Outputs & Plugin Binaries
+/gpg-fingerprint-filter-gpu
+/gpg-fingerprint-filter-gpu.exe
+/backends/
+/build/
+cmake-build-*/
 tests/test_all
 tests/test_all.exe
 tests/hip_mock_check
 tests/vulkan_mock_check
-backends/
-build/
-cmake-build-*/
 *.o
 *.d
 *.obj
@@ -22,14 +40,34 @@ cmake-build-*/
 *.ptx
 *.spv
 
-# Generated key material (never commit private keys!)
-*.gpg
-*.pgp
-*.asc
+# 4. Large Datasets & Corpora
+*.tar.gz
+*.db
+*.sqlite*
 
-# OS / Editor
-.DS_Store
+# 5. Narrow Runtime Logs & Scratch Outputs
+/out/
+/local/
+/work/
+
+# 6. Temp Files, Backups, OS & Editor Junk
+*.tmp
+*.bak
+*.orig
 *.swp
 *.swo
-.vscode/
+*~
+.DS_Store
+Thumbs.db
 .idea/
+.vscode/
+
+# 7. Local Agent & Tooling Overlays
+/.drafts/
+.agents/
+.claude/
+.codex/
+.dotai/
+.omp/
+.omo/
+.serena/

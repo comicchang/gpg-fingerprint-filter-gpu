@@ -1,0 +1,255 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" role="img" aria-labelledby="eta-title eta-desc">
+  <title id="eta-title">Expected Time to Find an X-Digit OpenPGP Vanity Fingerprint</title>
+  <desc id="eta-desc">Expected mean search time across CPU, Apple Silicon Metal, AMD ROCm, and NVIDIA CUDA platforms from 6-digit to 16-digit OpenPGP vanity patterns.</desc>
+  <defs>
+    <linearGradient id="ebg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="1196" height="616" rx="18" fill="url(#ebg)" stroke="#1e293b" stroke-width="2"/>
+  <text x="36" y="42" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="21.5" font-weight="700">Expected Search Time by Vanity Length (Ed25519 Mean E[T] = N / Hashrate; 50% Median = 0.693 × E[T])</text>
+  <rect x="36" y="55" width="12" height="12" rx="3" fill="#064e3b" stroke="#10b981"/>
+  <text x="54" y="65" fill="#a7f3d0" font-family="system-ui, -apple-system, sans-serif" font-size="12">Instant (&lt; 1 min)</text>
+  <rect x="210" y="55" width="12" height="12" rx="3" fill="#0f3847" stroke="#38bdf8"/>
+  <text x="228" y="65" fill="#bae6fd" font-family="system-ui, -apple-system, sans-serif" font-size="12">Coffee Break (1–60 min)</text>
+  <rect x="430" y="55" width="12" height="12" rx="3" fill="#452c0e" stroke="#f59e0b"/>
+  <text x="448" y="65" fill="#fde68a" font-family="system-ui, -apple-system, sans-serif" font-size="12">Overnight / Weekend (1 hr–7 d)</text>
+  <rect x="705" y="55" width="12" height="12" rx="3" fill="#3f1d2e" stroke="#f43f5e"/>
+  <text x="723" y="65" fill="#fecdd3" font-family="system-ui, -apple-system, sans-serif" font-size="12">Long-Term (&gt; 7 d — prefer x{N} or | clauses)</text>
+  <text x="44" y="100" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">Target Vanity Pattern</text>
+  <text x="339.0" y="96" text-anchor="middle" fill="#f1f5f9" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">M4 Pro CPU*</text>
+  <text x="339.0" y="111" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">★ 103 MH/s</text>
+  <text x="449.0" y="96" text-anchor="middle" fill="#f1f5f9" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">Apple M4</text>
+  <text x="449.0" y="111" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">≈ 2.26 GH/s</text>
+  <text x="559.0" y="96" text-anchor="middle" fill="#f1f5f9" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">M4 Pro Metal*</text>
+  <text x="559.0" y="111" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">★ 3.77 GH/s</text>
+  <text x="669.0" y="96" text-anchor="middle" fill="#f1f5f9" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">Tesla T4</text>
+  <text x="669.0" y="111" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">★ 6.60 GH/s</text>
+  <text x="779.0" y="96" text-anchor="middle" fill="#f1f5f9" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">M4 Max / 4070</text>
+  <text x="779.0" y="111" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">≈ 10.1 GH/s</text>
+  <text x="889.0" y="96" text-anchor="middle" fill="#f1f5f9" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">RX 7900 XTX</text>
+  <text x="889.0" y="111" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">≈ 21.2 GH/s</text>
+  <text x="999.0" y="96" text-anchor="middle" fill="#f1f5f9" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">RTX 4090</text>
+  <text x="999.0" y="111" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">≈ 33.5 GH/s</text>
+  <text x="1109.0" y="96" text-anchor="middle" fill="#f1f5f9" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">RTX 5090</text>
+  <text x="1109.0" y="111" text-anchor="middle" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">≈ 84.7 GH/s</text>
+  <text x="44" y="137" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">6-Hex Exact</text>
+  <text x="44" y="151" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">dead00 (24-bit)</text>
+  <rect x="288" y="125" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="339.0" y="144" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">163 ms</text>
+  <rect x="398" y="125" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="449.0" y="144" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">&lt; 10 ms</text>
+  <rect x="508" y="125" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="559.0" y="144" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">&lt; 10 ms</text>
+  <rect x="618" y="125" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="669.0" y="144" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">&lt; 10 ms</text>
+  <rect x="728" y="125" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="779.0" y="144" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">&lt; 10 ms</text>
+  <rect x="838" y="125" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="889.0" y="144" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">&lt; 10 ms</text>
+  <rect x="948" y="125" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="999.0" y="144" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">&lt; 10 ms</text>
+  <rect x="1058" y="125" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1109.0" y="144" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">&lt; 10 ms</text>
+  <text x="44" y="174" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">8-Hex Repeated</text>
+  <text x="44" y="188" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">x{8} (28-bit)</text>
+  <rect x="288" y="162" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="339.0" y="181" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">2.6 s</text>
+  <rect x="398" y="162" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="449.0" y="181" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">119 ms</text>
+  <rect x="508" y="162" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="559.0" y="181" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">71 ms</text>
+  <rect x="618" y="162" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="669.0" y="181" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">41 ms</text>
+  <rect x="728" y="162" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="779.0" y="181" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">27 ms</text>
+  <rect x="838" y="162" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="889.0" y="181" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">13 ms</text>
+  <rect x="948" y="162" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="999.0" y="181" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">&lt; 10 ms</text>
+  <rect x="1058" y="162" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1109.0" y="181" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">&lt; 10 ms</text>
+  <text x="44" y="211" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">8-Hex Exact</text>
+  <text x="44" y="225" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">deadbeef (32-bit)</text>
+  <rect x="288" y="199" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="339.0" y="218" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">42 s</text>
+  <rect x="398" y="199" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="449.0" y="218" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">1.9 s</text>
+  <rect x="508" y="199" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="559.0" y="218" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">1.1 s</text>
+  <rect x="618" y="199" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="669.0" y="218" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">651 ms</text>
+  <rect x="728" y="199" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="779.0" y="218" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">425 ms</text>
+  <rect x="838" y="199" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="889.0" y="218" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">203 ms</text>
+  <rect x="948" y="199" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="999.0" y="218" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">128 ms</text>
+  <rect x="1058" y="199" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1109.0" y="218" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">51 ms</text>
+  <text x="44" y="248" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">9-Hex Exact</text>
+  <text x="44" y="262" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">deadbeef0 (36-bit)</text>
+  <rect x="288" y="236" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="339.0" y="255" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">11 min</text>
+  <rect x="398" y="236" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="449.0" y="255" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">30 s</text>
+  <rect x="508" y="236" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="559.0" y="255" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">18 s</text>
+  <rect x="618" y="236" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="669.0" y="255" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">10 s</text>
+  <rect x="728" y="236" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="779.0" y="255" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">6.8 s</text>
+  <rect x="838" y="236" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="889.0" y="255" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">3.2 s</text>
+  <rect x="948" y="236" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="999.0" y="255" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">2.1 s</text>
+  <rect x="1058" y="236" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1109.0" y="255" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">811 ms</text>
+  <text x="44" y="285" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">10-Hex Repeated</text>
+  <text x="44" y="299" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">x{10} (36-bit)</text>
+  <rect x="288" y="273" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="339.0" y="292" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">11 min</text>
+  <rect x="398" y="273" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="449.0" y="292" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">30 s</text>
+  <rect x="508" y="273" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="559.0" y="292" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">18 s</text>
+  <rect x="618" y="273" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="669.0" y="292" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">10 s</text>
+  <rect x="728" y="273" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="779.0" y="292" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">6.8 s</text>
+  <rect x="838" y="273" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="889.0" y="292" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">3.2 s</text>
+  <rect x="948" y="273" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="999.0" y="292" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">2.1 s</text>
+  <rect x="1058" y="273" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1109.0" y="292" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">811 ms</text>
+  <text x="44" y="322" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">10-Hex Exact</text>
+  <text x="44" y="336" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">deadbeef00 (40-bit)</text>
+  <rect x="288" y="310" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="339.0" y="329" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">3.0 hr</text>
+  <rect x="398" y="310" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="449.0" y="329" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">8.1 min</text>
+  <rect x="508" y="310" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="559.0" y="329" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">4.9 min</text>
+  <rect x="618" y="310" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="669.0" y="329" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">2.8 min</text>
+  <rect x="728" y="310" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="779.0" y="329" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">1.8 min</text>
+  <rect x="838" y="310" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="889.0" y="329" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">52 s</text>
+  <rect x="948" y="310" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="999.0" y="329" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">33 s</text>
+  <rect x="1058" y="310" width="102" height="31" rx="6" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1109.0" y="329" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">13 s</text>
+  <text x="44" y="359" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">11-Hex Exact</text>
+  <text x="44" y="373" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">44-bit suffix</text>
+  <rect x="288" y="347" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="339.0" y="366" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">47 hr</text>
+  <rect x="398" y="347" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="449.0" y="366" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">2.2 hr</text>
+  <rect x="508" y="347" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="559.0" y="366" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">1.3 hr</text>
+  <rect x="618" y="347" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="669.0" y="366" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">44 min</text>
+  <rect x="728" y="347" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="779.0" y="366" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">29 min</text>
+  <rect x="838" y="347" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="889.0" y="366" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">14 min</text>
+  <rect x="948" y="347" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="999.0" y="366" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">8.8 min</text>
+  <rect x="1058" y="347" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="1109.0" y="366" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">3.5 min</text>
+  <text x="44" y="396" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">12-Hex Repeated</text>
+  <text x="44" y="410" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">x{12} (44-bit)</text>
+  <rect x="288" y="384" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="339.0" y="403" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">47 hr</text>
+  <rect x="398" y="384" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="449.0" y="403" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">2.2 hr</text>
+  <rect x="508" y="384" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="559.0" y="403" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">1.3 hr</text>
+  <rect x="618" y="384" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="669.0" y="403" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">44 min</text>
+  <rect x="728" y="384" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="779.0" y="403" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">29 min</text>
+  <rect x="838" y="384" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="889.0" y="403" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">14 min</text>
+  <rect x="948" y="384" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="999.0" y="403" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">8.8 min</text>
+  <rect x="1058" y="384" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="1109.0" y="403" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">3.5 min</text>
+  <text x="44" y="433" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">12-Hex Exact</text>
+  <text x="44" y="447" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">deadbeefcafe (48-bit)</text>
+  <rect x="288" y="421" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="339.0" y="440" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">32 d</text>
+  <rect x="398" y="421" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="449.0" y="440" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">35 hr</text>
+  <rect x="508" y="421" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="559.0" y="440" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">21 hr</text>
+  <rect x="618" y="421" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="669.0" y="440" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">12 hr</text>
+  <rect x="728" y="421" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="779.0" y="440" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">7.7 hr</text>
+  <rect x="838" y="421" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="889.0" y="440" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">3.7 hr</text>
+  <rect x="948" y="421" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="999.0" y="440" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">2.3 hr</text>
+  <rect x="1058" y="421" width="102" height="31" rx="6" fill="#0f3847" stroke="#0284c7" stroke-width="0.9"/>
+  <text x="1109.0" y="440" text-anchor="middle" fill="#e0f2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">55 min</text>
+  <text x="44" y="470" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">16-Digit Decimal</text>
+  <text x="44" y="484" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">[0-9]{16} (53.2-bit)</text>
+  <rect x="288" y="458" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="339.0" y="477" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">3.1 yr</text>
+  <rect x="398" y="458" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="449.0" y="477" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">51 d</text>
+  <rect x="508" y="458" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="559.0" y="477" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">31 d</text>
+  <rect x="618" y="458" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="669.0" y="477" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">18 d</text>
+  <rect x="728" y="458" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="779.0" y="477" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">11 d</text>
+  <rect x="838" y="458" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="889.0" y="477" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">5.5 d</text>
+  <rect x="948" y="458" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="999.0" y="477" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">3.5 d</text>
+  <rect x="1058" y="458" width="102" height="31" rx="6" fill="#452c0e" stroke="#d97706" stroke-width="0.9"/>
+  <text x="1109.0" y="477" text-anchor="middle" fill="#fef3c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">33 hr</text>
+  <text x="44" y="507" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">16-Hex Exact</text>
+  <text x="44" y="521" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">64-bit Short/Long ID</text>
+  <rect x="288" y="495" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="339.0" y="514" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">5,664 yr</text>
+  <rect x="398" y="495" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="449.0" y="514" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">259 yr</text>
+  <rect x="508" y="495" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="559.0" y="514" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">155 yr</text>
+  <rect x="618" y="495" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="669.0" y="514" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">89 yr</text>
+  <rect x="728" y="495" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="779.0" y="514" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">58 yr</text>
+  <rect x="838" y="495" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="889.0" y="514" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">28 yr</text>
+  <rect x="948" y="495" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="999.0" y="514" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">17 yr</text>
+  <rect x="1058" y="495" width="102" height="31" rx="6" fill="#3b1826" stroke="#be123c" stroke-width="0.9"/>
+  <text x="1109.0" y="514" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">6.9 yr</text>
+  <rect x="36" y="536" width="1128" height="66" rx="10" fill="#111c33" stroke="#233554"/>
+  <text x="52" y="557" fill="#38bdf8" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">Other Algorithm Multipliers (multiply the Ed25519 wait time above by):</text>
+  <rect x="52" y="565" width="172" height="28" rx="6" fill="#0b1324" stroke="#293d5c"/>
+  <text x="138.0" y="577" text-anchor="middle" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="9.5">Cv25519 / P-256 / secp256k1</text>
+  <text x="138.0" y="589" text-anchor="middle" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">×1.9</text>
+  <rect x="232" y="565" width="172" height="28" rx="6" fill="#0b1324" stroke="#293d5c"/>
+  <text x="318.0" y="577" text-anchor="middle" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="9.5">Ed25519-v6 / X25519-v6</text>
+  <text x="318.0" y="589" text-anchor="middle" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">×2.8</text>
+  <rect x="412" y="565" width="172" height="28" rx="6" fill="#0b1324" stroke="#293d5c"/>
+  <text x="498.0" y="577" text-anchor="middle" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="9.5">NIST P-521 / BP-512</text>
+  <text x="498.0" y="589" text-anchor="middle" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">×2.8</text>
+  <rect x="592" y="565" width="172" height="28" rx="6" fill="#0b1324" stroke="#293d5c"/>
+  <text x="678.0" y="577" text-anchor="middle" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="9.5">Ed448 / Cv448 (v5)</text>
+  <text x="678.0" y="589" text-anchor="middle" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">×4.9</text>
+  <rect x="772" y="565" width="196" height="28" rx="6" fill="#0b1324" stroke="#293d5c"/>
+  <text x="870.0" y="577" text-anchor="middle" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="9.5">RSA-2048</text>
+  <text x="870.0" y="589" text-anchor="middle" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">×4.5 Metal · ×7.7 CUDA</text>
+  <rect x="976" y="565" width="196" height="28" rx="6" fill="#0b1324" stroke="#293d5c"/>
+  <text x="1074.0" y="577" text-anchor="middle" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="9.5">RSA-4096</text>
+  <text x="1074.0" y="589" text-anchor="middle" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">×14.5 Metal · ×58 CUDA</text>
+</svg>

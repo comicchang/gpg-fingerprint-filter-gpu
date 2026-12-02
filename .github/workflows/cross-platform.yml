@@ -25,7 +25,7 @@ jobs:
 
       - name: Syntax-check platform_compat.hpp (POSIX)
         if: runner.os != 'Windows'
-        run: c++ -std=c++17 -Wall -Wextra -fsyntax-only platform_compat.hpp
+        run: c++ -std=c++17 -Wall -Wextra -fsyntax-only src/core/platform_compat.hpp
 
       # libgcrypt is a hard build dependency (gpg_helper.cpp includes gcrypt.h); the GPU backends
       # are optional and disabled below so a plain CPU build is exercised on every platform.

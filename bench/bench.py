@@ -22,7 +22,6 @@ import statistics
 import subprocess
 import sys
 import time
-import urllib.request
 
 BASELINE_COMMIT = "740efd8"
 PATTERN = "deadbeefdeadbeef"  # 64-bit suffix; no match is expected in 2e9 timestamps
@@ -160,25 +159,13 @@ def keygen_probe(label: str, parse_mode: str, binary: str, algo: str, cwd: str,
             "returncode": rc}
 
 
-def upload_json(payload: dict) -> str | None:
-    body = json.dumps(payload, indent=2).encode()
-    request = urllib.request.Request("https://paste.rs", data=body, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode().strip()
-    except Exception as exc:  # noqa: BLE001 - upload is optional
-        print(f"upload failed: {exc}", file=sys.stderr)
-        return None
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     parser.add_argument("--seconds", type=int, default=15, help="measured duration per run")
     parser.add_argument("--runs", type=int, default=3, help="measured runs per algorithm/version")
     parser.add_argument("--algos", default="ed25519,cv25519", help="comma-separated algorithm list")
-    parser.add_argument("--out", default="/content/gpg_bench.json")
-    parser.add_argument("--upload", action="store_true", help="POST the JSON to paste.rs")
+    parser.add_argument("--out", default="/tmp/gpg_bench.json")
     parser.add_argument("--skip-baseline", action="store_true")
     parser.add_argument("--skip-keygen", action="store_true")
     parser.add_argument("--cuda-path", default=os.environ.get("CUDA_PATH", "/usr/local/cuda"))
@@ -268,11 +255,6 @@ def main() -> int:
     for row in speedups:
         print(f"speedup {row['algorithm']}: {row['speedup']:.2f}x "
               f"({row['baseline_hps'] / 1e9:.2f} -> {row['current_hps'] / 1e9:.2f} GH/s)")
-
-    if args.upload:
-        url = upload_json(payload)
-        if url:
-            print(f"RESULTS_URL={url}")
 
     return 0
 

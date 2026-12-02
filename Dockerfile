@@ -16,11 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-COPY Makefile *.hpp *.cpp ./
+COPY Makefile ./
+COPY src ./src
 COPY tests ./tests
 
-# Run full CPU verification suite + build the thin host binary and every auto-detected backend
-# module (CUDA here: libgpg_backend_cuda.so with -lnvrtc/-lcuda) against real libnvrtc & libcuda stubs
+# Run full CPU verification suite + build thin host binary and CUDA backend plugin
 RUN make test && make -j"$(nproc)" && ls -l backends
 
 # --- Stage 2: Minimal CUDA Runtime (~350MB vs ~3GB full runtime) ---
@@ -35,8 +35,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /src/gpg-fingerprint-filter-gpu /usr/local/bin/gpg-fingerprint-filter-gpu
-# Hot-loadable GPU backend modules (libgpg_backend_cuda.so carries the -lnvrtc/-lcuda dependency);
-# the host binary itself links only libgcrypt, pthread and libdl and embeds the cpu fallback.
 COPY --from=builder /src/backends /usr/local/bin/backends
 
 LABEL org.opencontainers.image.title="gpg-fingerprint-filter-gpu" \

@@ -5,7 +5,7 @@
     "pattern": "deadbeefdeadbeef",
     "window": 200000000,
     "base_time": 4102444800,
-    "binary": "/Users/ooxx/src/gpg-fingerprint-filter-gpu/gpg-fingerprint-filter-gpu"
+    "binary": "./gpg-fingerprint-filter-gpu"
   },
   "block": {
     "ed25519": {

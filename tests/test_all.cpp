@@ -16,12 +16,12 @@
 
 #include <gcrypt.h>
 
-#include "../fast_25519.hpp"
-#include "../gpg_helper.hpp"
-#include "../gpu_runner.hpp"
-#include "../pattern_compiler.hpp"
-#include "../platform_compat.hpp"
-#include "../sha1_precomp.hpp"
+#include "fast_25519.hpp"
+#include "gpg_helper.hpp"
+#include "gpu_runner.hpp"
+#include "pattern_compiler.hpp"
+#include "platform_compat.hpp"
+#include "sha1_precomp.hpp"
 
 namespace {
 
@@ -33,6 +33,10 @@ void check(bool cond, const std::string &msg) {
         std::exit(1);
     }
     g_pass++;
+}
+
+bool has_substr(const std::string &hay, const std::string &needle) {
+    return hay.find(needle) != std::string::npos;
 }
 
 std::vector<uint8_t> from_hex(const std::string &hex) {
@@ -461,9 +465,6 @@ std::vector<uint32_t> expected_offsets_for(GPGKey &key,
 // compiler, run the resulting binary and read its stdout through popen(). They require a POSIX
 // toolchain; the Windows CI job exercises the host, parser, OpenPGP packet and CpuDeviceRunner
 // tests instead (they are pure C++ and need no external compiler at run time).
-bool has_substr(const std::string &hay, const std::string &needle) {
-    return hay.find(needle) != std::string::npos;
-}
 
 // Removes MSL [[...]] attributes so the kernel can be compiled as plain C++ in the CPU shim.
 std::string strip_msl_attributes(const std::string &src) {
@@ -1897,7 +1898,8 @@ extern "C" const GpuBackendPluginV1 *gpg_filter_backend_v1() {
     const std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
     const auto build_plugin = [&](const std::string &src, const std::string &out) {
         const std::string cmd = cxx + " -std=c++17 -O1 -shared -fPIC " + gcrypt_cflags + " -I'" +
-                                root + "' '" + src + "' -o '" + out + "'";
+                                root + "/src/core' -I'" + root + "/src/backends' '" + src +
+                                "' -o '" + out + "'";
         return std::system(cmd.c_str()) == 0;
     };
     check(build_plugin(fake_src, dir + "/libgpg_backend_fake" + ext),
