@@ -1,0 +1,381 @@
+{
+  "date": "2026-12-02",
+  "power_source": "Now drawing from 'AC Power'",
+  "binary": "./gpg-fingerprint-filter-gpu",
+  "host": "Apple M4 Pro (16-core GPU, 12-core CPU, 24 GB unified memory, AC Power)",
+  "method": "3 independent timed process runs per (backend, algorithm) after warmup; median reported",
+  "results": [
+    {
+      "backend": "metal",
+      "algorithm": "ed25519",
+      "window": 200000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        3620000000.0,
+        3590000000.0,
+        3550000000.0
+      ],
+      "median_hps": 3590000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "cv25519",
+      "window": 200000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        1980000000.0,
+        1970000000.0,
+        1980000000.0
+      ],
+      "median_hps": 1980000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "secp256k1",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1900000000.0,
+        1890000000.0,
+        1890000000.0
+      ],
+      "median_hps": 1890000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "nistp256",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1970000000.0,
+        1970000000.0,
+        1970000000.0
+      ],
+      "median_hps": 1970000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "nistp384",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1890000000.0,
+        1970000000.0,
+        1970000000.0
+      ],
+      "median_hps": 1970000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "nistp521",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1340000000.0,
+        1340000000.0,
+        1340000000.0
+      ],
+      "median_hps": 1340000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "brainpool256",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1970000000.0,
+        1890000000.0,
+        1890000000.0
+      ],
+      "median_hps": 1890000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "brainpool384",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1810000000.0,
+        1970000000.0,
+        1960000000.0
+      ],
+      "median_hps": 1960000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "brainpool512",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1340000000.0,
+        1340000000.0,
+        1330000000.0
+      ],
+      "median_hps": 1340000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "brainpool384ecdh",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1340000000.0,
+        1340000000.0,
+        1340000000.0
+      ],
+      "median_hps": 1340000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "rsa2048",
+      "window": 200000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        789550000.0,
+        788820000.0,
+        788800000.0
+      ],
+      "median_hps": 788820000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "rsa3072",
+      "window": 200000000,
+      "seconds": 3.5,
+      "samples_hps": [
+        558890000.0,
+        564180000.0,
+        508810000.0
+      ],
+      "median_hps": 558890000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "rsa4096",
+      "window": 200000000,
+      "seconds": 4.0,
+      "samples_hps": [
+        349400000.0,
+        324080000.0,
+        313360000.0
+      ],
+      "median_hps": 324080000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "ed448",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        753350000.0,
+        766280000.0,
+        766360000.0
+      ],
+      "median_hps": 766280000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "cv448",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        751730000.0,
+        755930000.0,
+        759040000.0
+      ],
+      "median_hps": 755930000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "ed25519-v6",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1320000000.0,
+        1310000000.0,
+        1310000000.0
+      ],
+      "median_hps": 1310000000.0
+    },
+    {
+      "backend": "metal",
+      "algorithm": "x25519-v6",
+      "window": 200000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1260000000.0,
+        1320000000.0,
+        1320000000.0
+      ],
+      "median_hps": 1320000000.0
+    },
+    {
+      "backend": "opencl",
+      "algorithm": "ed25519",
+      "window": 150000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        3490000000.0,
+        3490000000.0,
+        3550000000.0
+      ],
+      "median_hps": 3490000000.0
+    },
+    {
+      "backend": "opencl",
+      "algorithm": "cv25519",
+      "window": 100000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        1580000000.0,
+        1530000000.0,
+        1580000000.0
+      ],
+      "median_hps": 1580000000.0
+    },
+    {
+      "backend": "opencl",
+      "algorithm": "nistp521",
+      "window": 40000000,
+      "seconds": 3.5,
+      "samples_hps": [
+        776990000.0,
+        778690000.0,
+        766640000.0
+      ],
+      "median_hps": 776990000.0
+    },
+    {
+      "backend": "opencl",
+      "algorithm": "ed25519-v6",
+      "window": 80000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        839040000.0,
+        1080000000.0,
+        1160000000.0
+      ],
+      "median_hps": 1080000000.0
+    },
+    {
+      "backend": "opencl",
+      "algorithm": "ed448",
+      "window": 60000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        545230000.0,
+        544610000.0,
+        543530000.0
+      ],
+      "median_hps": 544610000.0
+    },
+    {
+      "backend": "opencl",
+      "algorithm": "rsa2048",
+      "window": 40000000,
+      "seconds": 2.5,
+      "samples_hps": [
+        234360000.0,
+        234240000.0,
+        230170000.0
+      ],
+      "median_hps": 234240000.0
+    },
+    {
+      "backend": "opencl",
+      "algorithm": "rsa4096",
+      "window": 15000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        45110000.0,
+        42620000.0,
+        42790000.0
+      ],
+      "median_hps": 42790000.0
+    },
+    {
+      "backend": "cpu",
+      "algorithm": "ed25519",
+      "window": 80000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        102630000.0,
+        101330000.0,
+        100150000.0
+      ],
+      "median_hps": 101330000.0
+    },
+    {
+      "backend": "cpu",
+      "algorithm": "cv25519",
+      "window": 50000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        62360000.0,
+        63060000.0,
+        62560000.0
+      ],
+      "median_hps": 62560000.0
+    },
+    {
+      "backend": "cpu",
+      "algorithm": "nistp521",
+      "window": 30000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        43330000.0,
+        38650000.0,
+        41150000.0
+      ],
+      "median_hps": 41150000.0
+    },
+    {
+      "backend": "cpu",
+      "algorithm": "ed25519-v6",
+      "window": 40000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        43940000.0,
+        47110000.0,
+        47030000.0
+      ],
+      "median_hps": 47030000.0
+    },
+    {
+      "backend": "cpu",
+      "algorithm": "ed448",
+      "window": 20000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        24300000.0,
+        24000000.0,
+        24440000.0
+      ],
+      "median_hps": 24300000.0
+    },
+    {
+      "backend": "cpu",
+      "algorithm": "rsa2048",
+      "window": 20000000,
+      "seconds": 3.0,
+      "samples_hps": [
+        23250000.0,
+        23570000.0,
+        23480000.0
+      ],
+      "median_hps": 23480000.0
+    },
+    {
+      "backend": "cpu",
+      "algorithm": "rsa4096",
+      "window": 8000000,
+      "seconds": 3.5,
+      "samples_hps": [
+        6410000.0,
+        5510000.0,
+        5040000.0
+      ],
+      "median_hps": 5510000.0
+    }
+  ]
+}
