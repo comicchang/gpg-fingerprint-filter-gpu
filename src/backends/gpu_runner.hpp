@@ -20,6 +20,13 @@ using u32 = std::uint32_t;
 #define ENABLE_CPU 1
 #endif
 
+// Compile-time pipeline slot count per device (1 = single-stream default, 2 = dual-stream overlap).
+#ifndef GPG_PIPELINE_SLOTS
+#define GPG_PIPELINE_SLOTS 1
+#endif
+static_assert(GPG_PIPELINE_SLOTS >= 1 && GPG_PIPELINE_SLOTS <= 2,
+              "GPG_PIPELINE_SLOTS must be 1 or 2");
+
 // Backend-agnostic description of one detected device.
 struct GpuDeviceInfo {
     int ordinal = 0;
@@ -47,7 +54,7 @@ static_assert(offsetof(GpuMatchBuffer, offsets) == 4 &&
 class GpuDeviceRunner {
 public:
     static constexpr u32 MAX_MATCHES = GPU_MAX_MATCHES;
-    static constexpr int NUM_SLOTS = 2;
+    static constexpr int NUM_SLOTS = GPG_PIPELINE_SLOTS;
 
     struct CollectedBatch {
         GPGKey key;
@@ -116,7 +123,7 @@ std::vector<u32> collect_matched_timestamps(const std::vector<u32> &offsets, u32
 // Every backend module exports `gpg_filter_backend_v1()` (C linkage). The struct is consumed by
 // the same C++17 standard library toolchain that built the host, so abi_version guards stale
 // plugin binaries rather than promising a stable cross-language ABI.
-#define GPG_FILTER_PLUGIN_ABI_VERSION 1u
+#define GPG_FILTER_PLUGIN_ABI_VERSION (20u + static_cast<uint32_t>(GPG_PIPELINE_SLOTS))
 
 // Windows plugins must export the entry point explicitly; POSIX modules rely on default
 // visibility (the Makefile/CMake do not build with -fvisibility=hidden).

@@ -399,20 +399,27 @@ void test_pattern_dsl_and_errors() {
     check(p_batch.estimated_difficulty_bits > 30.0 && p_batch.estimated_difficulty_bits < 55.0,
           "batch 12-pattern difficulty estimate reasonable");
 
-    // The compact multi-chunk loop must be opt-in and visible in the generated CUDA source.
+    // Verify compile-time CUDA codegen switches match active preprocessor configuration.
     {
-        PatternCompileOptions compact_opts;
-        compact_opts.unroll_extra = false;
-        const auto compact_pat = compile_pattern_spec("deadbeef", compact_opts);
-        check(!compact_pat.unroll_extra, "compact extra-chunk loop is opt-in");
-        const std::string compact_src =
-            generate_fused_kernel(GpuBackendKind::Cuda, 5, compact_pat);
-        check(has_substr(compact_src, "#pragma unroll 1"),
-              "compact extra-chunk loop emits unroll 1");
-        const std::string default_src =
+        const std::string cuda_5chunk =
             generate_fused_kernel(GpuBackendKind::Cuda, 5, p_batch);
-        check(!has_substr(default_src, "#pragma unroll 1"),
-              "default extra-chunk loop remains unrolled");
+#if GPG_UNROLL_EXTRA_CHUNKS
+        check(!has_substr(cuda_5chunk, "#pragma unroll 1"),
+              "default GPG_UNROLL_EXTRA_CHUNKS=1 unrolls intermediate chunks");
+#else
+        check(has_substr(cuda_5chunk, "#pragma unroll 1"),
+              "GPG_UNROLL_EXTRA_CHUNKS=0 emits #pragma unroll 1");
+#endif
+#if GPG_CUDA_USE_LOP3
+        check(has_substr(cuda_5chunk, "lop3.b32"), "GPG_CUDA_USE_LOP3=1 emits inline LOP3 PTX");
+#else
+        check(!has_substr(cuda_5chunk, "lop3.b32"), "GPG_CUDA_USE_LOP3=0 omits LOP3 PTX");
+#endif
+#if GPG_CUDA_USE_FUNNEL
+        check(has_substr(cuda_5chunk, "__funnelshift_l"), "GPG_CUDA_USE_FUNNEL=1 emits funnel shift");
+#else
+        check(!has_substr(cuda_5chunk, "__funnelshift_l"), "GPG_CUDA_USE_FUNNEL=0 omits funnel shift");
+#endif
     }
 
     // Verify >= 53-bit patterns do NOT suffer IEEE-754 cancellation to 0.0 / 160.0 bits!
@@ -742,8 +749,13 @@ void test_generated_metal_kernel_on_cpu() {
             if (pat.can_early_exit_r75) {
                 check(has_substr(msl, "static inline bool warp_all(bool cond) {\n    return simd_all(cond);"),
                       tc.name + " maps warp_all to simd_all");
+#if GPG_EARLY_EXIT_MODE == 3
+                check(has_substr(msl, "if (!(passA || passB)) continue;"),
+                      tc.name + " emits the Round-75 per-thread early exit");
+#else
                 check(has_substr(msl, "warp_all(!(passA || passB))"),
                       tc.name + " emits the Round-75 simd_all early exit");
+#endif
             } else {
                 check(!has_substr(msl, "warp_all(!(passA || passB))"),
                       tc.name + " omits the Round-75 early exit when impossible");
@@ -1150,8 +1162,13 @@ void test_generated_hip_kernel_on_cpu() {
             if (pat.can_early_exit_r75) {
                 check(has_substr(hip, "return __all(cond);"),
                       tc.name + " maps warp_all to the wave-wide __all() ballot");
+#if GPG_EARLY_EXIT_MODE == 3
+                check(has_substr(hip, "if (!(passA || passB)) continue;"),
+                      tc.name + " emits Round-75 per-thread pruning");
+#else
                 check(has_substr(hip, "warp_all(!(passA || passB))"),
                       tc.name + " emits Round-75 __all() pruning");
+#endif
             } else {
                 check(!has_substr(hip, "h4A_early") && !has_substr(hip, "passA"),
                       tc.name + " omits the Round-75 early exit for ineligible patterns");
@@ -1423,26 +1440,46 @@ void test_cpu_device_runner() {
         const auto exp1 = expected_offsets_for(k1, p1, false, pat, base_time, window);
         check(!exp0.empty() && !exp1.empty(), "dual-slot cases have expected hits");
 
-        runner->submit_async(0, std::move(k0), base_time);
-        runner->submit_async(1, std::move(k1), base_time);
-        check(runner->slot_busy(0) && runner->slot_busy(1), "both cpu slots busy");
-        auto b0 = runner->collect_slot(0);
-        auto b1 = runner->collect_slot(1);
-        check(b0.has_value() && b1.has_value(), "both dual-slot batches collected");
-        check(b0->tested_count == window && b1->tested_count == window,
-              "dual-slot tested_count == window");
+        if constexpr (GpuDeviceRunner::NUM_SLOTS >= 2) {
+            runner->submit_async(0, std::move(k0), base_time);
+            runner->submit_async(1, std::move(k1), base_time);
+            check(runner->slot_busy(0) && runner->slot_busy(1), "both cpu slots busy");
+            auto b0 = runner->collect_slot(0);
+            auto b1 = runner->collect_slot(1);
+            check(b0.has_value() && b1.has_value(), "both dual-slot batches collected");
+            check(b0->tested_count == window && b1->tested_count == window,
+                  "dual-slot tested_count == window");
 
-        auto to_ts = [&](const std::vector<uint32_t> &offsets) {
-            std::vector<uint32_t> ts;
-            for (uint32_t off : offsets)
-                ts.push_back(base_time - off);
-            std::sort(ts.begin(), ts.end(), std::greater<uint32_t>());
-            return ts;
-        };
-        check(b0->matched_timestamps == to_ts(exp0) && b1->matched_timestamps == to_ts(exp1),
-              "dual-slot results are independent and exact");
-        std::cout << "      [OK] cpu_dual_slot (2 keys in flight, " << exp0.size() << " + "
-                  << exp1.size() << " hits verified)\n";
+            auto to_ts = [&](const std::vector<uint32_t> &offsets) {
+                std::vector<uint32_t> ts;
+                for (uint32_t off : offsets)
+                    ts.push_back(base_time - off);
+                std::sort(ts.begin(), ts.end(), std::greater<uint32_t>());
+                return ts;
+            };
+            check(b0->matched_timestamps == to_ts(exp0) && b1->matched_timestamps == to_ts(exp1),
+                  "dual-slot results are independent and exact");
+            std::cout << "      [OK] cpu_dual_slot (2 keys in flight, " << exp0.size() << " + "
+                      << exp1.size() << " hits verified)\n";
+        } else {
+            auto to_ts = [&](const std::vector<uint32_t> &offsets) {
+                std::vector<uint32_t> ts;
+                for (uint32_t off : offsets)
+                    ts.push_back(base_time - off);
+                std::sort(ts.begin(), ts.end(), std::greater<uint32_t>());
+                return ts;
+            };
+            runner->submit_async(0, std::move(k0), base_time);
+            check(runner->slot_busy(0), "single cpu slot busy on first batch");
+            auto b0 = runner->collect_slot(0);
+            runner->submit_async(0, std::move(k1), base_time);
+            auto b1 = runner->collect_slot(0);
+            check(b0.has_value() && b1.has_value(), "sequential slot-0 batches collected");
+            check(b0->matched_timestamps == to_ts(exp0) && b1->matched_timestamps == to_ts(exp1),
+                  "single-slot reuse results are independent and exact");
+            std::cout << "      [OK] cpu_single_slot_reuse (" << exp0.size() << " + "
+                      << exp1.size() << " hits verified)\n";
+        }
     }
 }
 
@@ -1860,7 +1897,7 @@ public:
 
 private:
     GpuDeviceInfo info_;
-    bool busy_[NUM_SLOTS] = {false, false};
+    bool busy_[NUM_SLOTS] = {};
 };
 
 std::vector<GpuDeviceInfo> fake_list() {
@@ -1897,7 +1934,8 @@ extern "C" const GpuBackendPluginV1 *gpg_filter_backend_v1() {
     const char *cxx_env = std::getenv("CXX");
     const std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
     const auto build_plugin = [&](const std::string &src, const std::string &out) {
-        const std::string cmd = cxx + " -std=c++17 -O1 -shared -fPIC " + gcrypt_cflags + " -I'" +
+        const std::string cmd = cxx + " -std=c++17 -O1 -shared -fPIC -DGPG_PIPELINE_SLOTS=" +
+                                std::to_string(GPG_PIPELINE_SLOTS) + " " + gcrypt_cflags + " -I'" +
                                 root + "/src/core' -I'" + root + "/src/backends' '" + src +
                                 "' -o '" + out + "'";
         return std::system(cmd.c_str()) == 0;

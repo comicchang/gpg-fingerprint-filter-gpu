@@ -34,8 +34,6 @@ Matched keys are verified on the CPU and written atomically (`O_EXCL` / `CREATE_
 | `--list-algorithms` | Print the full 22-algorithm table (packet version, hash, block count, aliases) and exit |
 | `--dry-run` | Parse pattern, print exact hit probability & difficulty in bits, and exit (no GPU needed) |
 | `--dump-kernel` | Print the JIT-generated fused kernel source for the selected `--backend` and `-a` |
-| `--early-exit <MODE>` | Round-75 SHA-1 warp pruning: `auto` (default), `on`, or `off` |
-| `--slots <1\|2>` | In-flight command slots per device (`1` default; `2` overlaps slow CPU keygen) |
 
 > Value flags accept both `--flag value` and `--flag=value` syntax.
 

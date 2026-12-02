@@ -6,7 +6,7 @@ All notable changes to `gpg-fingerprint-filter-gpu` are documented in this file.
 
 ### Changed
 - **Modular Source & Docs Layout**: Reorganized root sources into `src/main.cpp`, `src/core/`, `src/backends/`, and `scripts/` (with Make objects isolated in `build/obj/`). Separated user reference guides (`docs/`) from benchmark and ablation records ([`bench/README.md`](bench/README.md)).
-- **Kernel & Pipeline Defaults**: Fixed Apple Metal `#pragma clang loop unroll(full)` codegen (`4.83×` Ed25519 speedup), calibrated `--early-exit=auto` per algorithm, and set single-slot execution (`--slots=1`) as default.
+- **Kernel & Pipeline Defaults**: Fixed Apple Metal `#pragma clang loop unroll(full)` codegen (`4.83×` Ed25519 speedup), calibrated Round-75 early-exit `auto` policy, set single-slot execution (`GPG_PIPELINE_SLOTS=1`) as default, and moved kernel/pipeline ablation switches (`GPG_CUDA_USE_LOP3`, `GPG_CUDA_USE_FUNNEL`, `GPG_UNROLL_EXTRA_CHUNKS`, `GPG_EARLY_EXIT_MODE`, `GPG_PIPELINE_SLOTS`) to zero-overhead compile-time macros.
 
 ### Added
 - **Multi-Backend Plugin Architecture**: Thin host binary (`libgcrypt` + `pthread` + `dl`) with built-in multi-threaded `cpu` fallback and hot-loadable GPU plugins (`cuda`, `hip`, `metal`, `opencl`, `vulkan`).

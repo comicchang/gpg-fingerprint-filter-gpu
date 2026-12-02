@@ -1246,12 +1246,15 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
 
     result.cuda_match_functions =
         emit_match_functions(clause_codes, opts.sha256, dialect_of(GpuBackendKind::Cuda));
+#if GPG_EARLY_EXIT_MODE == 2
+    const bool allow_r75 = false;
+#elif GPG_EARLY_EXIT_MODE == 1 || GPG_EARLY_EXIT_MODE == 3
+    const bool allow_r75 = true;
+#else
+    const bool allow_r75 = opts.early_exit_r75;
+#endif
     result.can_early_exit_r75 =
-        opts.early_exit_r75 && !opts.sha256 && all_clauses_have_h4_guard(clause_codes);
-    result.disable_lop3 = opts.disable_lop3;
-    result.disable_funnel = opts.disable_funnel;
-    result.early_exit_thread = opts.early_exit_thread;
-    result.unroll_extra = opts.unroll_extra;
+        allow_r75 && !opts.sha256 && all_clauses_have_h4_guard(clause_codes);
 
     // Estimate overall hit probability using log1p/expm1 so patterns >= 53 bits (down to 2^-160/2^-256)
     // never suffer IEEE-754 catastrophic cancellation to 0.0.
@@ -2104,19 +2107,19 @@ typedef unsigned long long u64;
 
 #ifndef CPU_SHIM_MODE
 )CUDA";
-        if (compiled.disable_funnel) {
-            ss << R"CUDA(__device__ __forceinline__ u32 rotl32(u32 x, u32 n) {
+#if !GPG_CUDA_USE_FUNNEL
+        ss << R"CUDA(__device__ __forceinline__ u32 rotl32(u32 x, u32 n) {
     return (x << n) | (x >> (32u - n));
 }
 )CUDA";
-        } else {
-            ss << R"CUDA(__device__ __forceinline__ u32 rotl32(u32 x, u32 n) {
+#else
+        ss << R"CUDA(__device__ __forceinline__ u32 rotl32(u32 x, u32 n) {
     return __funnelshift_l(x, x, n);
 }
 )CUDA";
-        }
-        if (compiled.disable_lop3) {
-            ss << R"CUDA(
+#endif
+#if !GPG_CUDA_USE_LOP3
+        ss << R"CUDA(
 // Ablation: portable boolean forms instead of inline LOP3 PTX.
 __device__ __forceinline__ u32 lop3_ch(u32 b, u32 c, u32 d) {
     return d ^ (b & (c ^ d));
@@ -2130,8 +2133,8 @@ __device__ __forceinline__ u32 lop3_maj(u32 b, u32 c, u32 d) {
     return (b & c) | (b & d) | (c & d);
 }
 )CUDA";
-        } else {
-            ss << R"CUDA(
+#else
+        ss << R"CUDA(
 // Inline PTX LOP3.B32: 1-cycle arbitrary 3-input bitwise logic on Volta/Turing/Ampere/Ada/Blackwell
 __device__ __forceinline__ u32 lop3_ch(u32 b, u32 c, u32 d) {
     u32 r;
@@ -2151,7 +2154,7 @@ __device__ __forceinline__ u32 lop3_maj(u32 b, u32 c, u32 d) {
     return r;
 }
 )CUDA";
-        }
+#endif
         ss << R"CUDA(
 #endif
 
@@ -2298,10 +2301,11 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
     // require uniform warp trip counts and is the ablation alternative to the ballot path.
     auto emit_early_exit_skip = [&](int indent) {
         const std::string pad(static_cast<size_t>(indent), ' ');
-        if (compiled.early_exit_thread)
-            ss << pad << "if (!(passA || passB)) continue;\n";
-        else
-            ss << pad << "if (warp_all(!(passA || passB))) continue;\n";
+#if GPG_EARLY_EXIT_MODE == 3
+        ss << pad << "if (!(passA || passB)) continue;\n";
+#else
+        ss << pad << "if (warp_all(!(passA || passB))) continue;\n";
+#endif
     };
 
     ss << R"K(
@@ -2439,7 +2443,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 
     if (n_extra == 0) {
         // Single-chunk algorithm (Ed25519!): apply Round-75 Early-Exit directly inside Chunk 0!
-        if (compiled.can_early_exit_r75 && (d.ballot || compiled.early_exit_thread)) {
+        if (compiled.can_early_exit_r75 && d.ballot) {
             ss << R"CUDA(
         // Rounds 60..75 (after Round 75, e_80 = rotl32(a_76, 30) is already finalized!)
         #pragma unroll
@@ -2502,13 +2506,14 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 )CUDA";
         // Intermediate extra chunks (0 .. n_extra - 2): zero message schedule ops!
         if (n_extra > 1) {
-            // The intermediate-chunk body is identical for every extra chunk. Unrolling it
-            // multiplies the generated code (RSA-4096 has eight intermediate chunks); keep a
-            // compact loop for CUDA/HIP when requested, while leaving other dialects alone.
-            if (!compiled.unroll_extra && (d.kind == GpuBackendKind::Cuda || d.kind == GpuBackendKind::Hip))
+#if !GPG_UNROLL_EXTRA_CHUNKS
+            if (d.kind == GpuBackendKind::Cuda || d.kind == GpuBackendKind::Hip)
                 ss << "        #pragma unroll 1\n";
             else
                 ss << "        #pragma unroll\n";
+#else
+            ss << "        #pragma unroll\n";
+#endif
             ss << "        for (u32 ch = 0; ch < " << (n_extra - 1) << "u; ch++) {\n";
             ss << R"CUDA(
             aA = h0A; bA = h1A; cA = h2A; dA = h3A; eA = h4A;
@@ -2555,7 +2560,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
            << "            #pragma unroll\n"
            << "            for (int i = 40; i < 60; i++) { u32 wk = " << last_wk("i")
            << "; RND2_2(wk, wk); }\n";
-        if (compiled.can_early_exit_r75 && (d.ballot || compiled.early_exit_thread)) {
+        if (compiled.can_early_exit_r75 && d.ballot) {
             ss << "\n            #pragma unroll\n"
                << "            for (int i = 60; i < 76; i++) { u32 wk = " << last_wk("i")
                << "; RND1_2(wk, wk); }\n"

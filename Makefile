@@ -278,7 +278,7 @@ TEST_BIN  := build/test_all
 TEST_SRCS := tests/test_all.cpp $(CORE_SRCS) src/backends/cpu_runner.cpp
 ALL_HDRS  := $(wildcard src/core/*.hpp src/backends/*.hpp)
 
-.PHONY: all clean test check backend info help hip-mock vulkan-mock plugins lianghao
+.PHONY: all clean test check backend info help hip-mock vulkan-mock ablation-mock plugins lianghao
 .DEFAULT_GOAL := all
 
 all: $(TARGET) $(PLUGIN_TARGETS)
@@ -448,7 +448,20 @@ vulkan-mock:
 		-o $(VULKAN_MOCK_BIN) $(GCRYPT_LIBS) $(DL_LIBS)
 	@echo "vulkan-mock: compiled and linked vulkan_runner.cpp + main.cpp with mock Vulkan headers"
 
-check: test hip-mock vulkan-mock
+ABLATION_MOCK_DEFINES := -DENABLE_CPU=1 -DGPG_PIPELINE_SLOTS=2 -DGPG_CUDA_USE_LOP3=0 \
+                         -DGPG_CUDA_USE_FUNNEL=0 -DGPG_UNROLL_EXTRA_CHUNKS=0 -DGPG_EARLY_EXIT_MODE=3
+ABLATION_MOCK_BIN := build/ablation_mock_check
+
+ablation-mock:
+	@mkdir -p $(dir $(ABLATION_MOCK_BIN))
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -pthread $(INC_FLAGS) $(GCRYPT_CFLAGS) \
+		$(ABLATION_MOCK_DEFINES) \
+		tests/test_all.cpp src/backends/cpu_runner.cpp $(CORE_SRCS) \
+		-o $(ABLATION_MOCK_BIN) $(GCRYPT_LIBS) $(DL_LIBS)
+	CXX="$(CXX)" ./$(ABLATION_MOCK_BIN) >/dev/null
+	@echo "ablation-mock: compiled and passed test_all with non-default compile-time ablation macros"
+
+check: test hip-mock vulkan-mock ablation-mock
 
 clean:
 	-rm -rf $(TARGET) $(PLUGIN_DIR) build tests/test_all tests/hip_mock_check tests/vulkan_mock_check

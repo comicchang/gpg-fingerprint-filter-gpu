@@ -23,21 +23,33 @@ const char *gpu_backend_name(GpuBackendKind backend);
 // Accepts the canonical names plus the aliases "rocm" (hip), "cl" (opencl) and "vk" (vulkan).
 GpuBackendKind gpu_backend_from_name(const std::string &name); // throws std::runtime_error
 
+// Compile-time kernel ablation macros (override via CXXFLAGS="-D..." for A/B benchmarks):
+//   GPG_CUDA_USE_LOP3        : 1 (default) = inline PTX lop3.b32; 0 = portable boolean logic
+//   GPG_CUDA_USE_FUNNEL      : 1 (default) = __funnelshift_l; 0 = bit shifts
+//   GPG_UNROLL_EXTRA_CHUNKS  : 1 (default) = #pragma unroll extra SHA-1 chunks; 0 = #pragma unroll 1
+//   GPG_EARLY_EXIT_MODE      : 0 (default) = auto (warp ballot ON except cv25519)
+//                              1 = forced warp ballot ON for all eligible SHA-1 suffix patterns
+//                              2 = forced OFF (always run all 80 SHA-1 rounds)
+//                              3 = per-thread branch (`if (!(passA || passB)) continue;`)
+#ifndef GPG_CUDA_USE_LOP3
+#define GPG_CUDA_USE_LOP3 1
+#endif
+#ifndef GPG_CUDA_USE_FUNNEL
+#define GPG_CUDA_USE_FUNNEL 1
+#endif
+#ifndef GPG_UNROLL_EXTRA_CHUNKS
+#define GPG_UNROLL_EXTRA_CHUNKS 1
+#endif
+#ifndef GPG_EARLY_EXIT_MODE
+#define GPG_EARLY_EXIT_MODE 0
+#endif
+static_assert(GPG_EARLY_EXIT_MODE >= 0 && GPG_EARLY_EXIT_MODE <= 3,
+              "GPG_EARLY_EXIT_MODE must be 0 (auto), 1 (on), 2 (off), or 3 (thread)");
+
 struct PatternCompileOptions {
     bool distinct_vars = false; // If true, distinct variable letters (e.g. x, y) must match distinct hex digits
     bool sha256 = false;        // If true, patterns target the 64-nibble (256-bit) OpenPGP v5/v6 SHA-256 fingerprint
-    // Allow the fused SHA-1 kernel to prune Rounds 76..79 after Round 75. Enabled by default for
-    // eligible patterns; callers can disable it per algorithm or for ablation experiments.
-    bool early_exit_r75 = true;
-    // CUDA-dialect ablation switches. They only affect generated CUDA source; other backends
-    // keep their native lowering. Defaults preserve the optimized path.
-    bool disable_lop3 = false;
-    bool disable_funnel = false;
-    // Use a per-thread candidate guard instead of a warp-wide ballot for Round-75 pruning.
-    bool early_exit_thread = false;
-    // Unroll the intermediate-chunk loop. Multi-chunk RSA packets can make the unrolled
-    // kernel several times larger than the instruction cache; ablation can disable it.
-    bool unroll_extra = true;
+    bool early_exit_r75 = true; // Algorithm-level hint used when GPG_EARLY_EXIT_MODE == 0 (auto)
 };
 
 // Represents one atomic anchored clause over the 40-nibble (160-bit) SHA-1 v4 or
@@ -75,12 +87,6 @@ struct CompiledPattern {
     // allowing the fused SHA-1 kernel to skip Rounds 76..79 via warp __all_sync pruning!
     // Always false for SHA-256 (v5/v6) patterns: SHA-256 has no Round-75 equivalent.
     bool can_early_exit_r75 = false;
-
-    // CUDA code-generation ablation switches copied from PatternCompileOptions.
-    bool disable_lop3 = false;
-    bool disable_funnel = false;
-    bool early_exit_thread = false;
-    bool unroll_extra = true;
 
     // Estimated probability of a random fingerprint matching this pattern
     // (160-bit for v4 SHA-1, 256-bit for v5/v6 SHA-256).

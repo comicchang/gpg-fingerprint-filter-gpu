@@ -38,7 +38,7 @@ Legacy GPU vanity tools run a two-stage pipeline that writes every 20-byte SHA-1
    - **Extra Chunks (`1..8` for ECDH / RSA)**: Precomputes `W[t] + K[t]` (`WK[0..79]`) on the CPU once per keypair so the GPU performs zero message expansion on chunks `1..8`.
 3. **2-Way ILP**: Each GPU thread evaluates two adjacent timestamps (`offA`, `offB`) simultaneously to hide integer ALU pipeline latency.
 4. **SWAR Nibble Matching**: Arbitrary DSL clauses (literals, character classes, backreferences, `@asc`/`@desc`, `@pal`) compile into branchless 32-bit bitwise masks (`0x0F0F0F0Fu`, `0x11111111u`).
-5. **Warp-Ballot Round-75 Early Exit**: For suffix patterns constraining the last SHA-1 word `h4`, threads reconstruct `h4` after round 75 and skip rounds 76–79 whenever the entire warp/wave/SIMD-group misses (`>99.9%` of warps on `>=4` nibble suffixes). Enabled automatically where beneficial (`--early-exit=auto`).
+5. **Warp-Ballot Round-75 Early Exit**: For suffix patterns constraining the last SHA-1 word `h4`, threads reconstruct `h4` after round 75 and skip rounds 76–79 whenever the entire warp/wave/SIMD-group misses (`>99.9%` of warps on `>=4` nibble suffixes). Enabled automatically where beneficial (`GPG_EARLY_EXIT_MODE=0`).
 6. **Lock-Free `fast_25519` Keygen**: Replaces `libgcrypt`'s mutex-serialized ECC key generator with an in-tree constant-time precomputed comb table (`~120,000–142,000 keys/s` per CPU core, ~300× faster than `libgcrypt`), preventing CPU keygen starvation even on multi-GPU rigs.
 
 ---

@@ -56,8 +56,11 @@ def run(binary: str, algo: str, backend: str, variant: list[str],
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--binary", default=os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "gpg-fingerprint-filter-gpu")))
+    default_bin = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "gpg-fingerprint-filter-gpu"))
+    ap.add_argument("--binary", default=default_bin, help="default binary when --binary-a/b omitted")
+    ap.add_argument("--binary-a", default="", help="binary for arm A (e.g. default compile)")
+    ap.add_argument("--binary-b", default="", help="binary for arm B (e.g. ablation macro build)")
     ap.add_argument("--backend", default="metal")
     ap.add_argument("--algos", default="ed25519,cv25519")
     ap.add_argument("--seconds", type=float, default=5.0)
@@ -65,28 +68,30 @@ def main() -> int:
     ap.add_argument("--cooldown", type=float, default=4.0)
     ap.add_argument("--sequences", type=int, default=1, choices=(1, 2),
                     help="one ABBA block, or two blocks for a noise estimate")
-    ap.add_argument("--variant-a", default="")
-    ap.add_argument("--variant-b", default="")
+    ap.add_argument("--variant-a", default="", help="optional extra CLI args for arm A")
+    ap.add_argument("--variant-b", default="", help="optional extra CLI args for arm B")
     ap.add_argument("--out", default="/tmp/abba-matrix.json")
     args = ap.parse_args()
+    bin_a = os.path.abspath(args.binary_a) if args.binary_a else args.binary
+    bin_b = os.path.abspath(args.binary_b) if args.binary_b else args.binary
     va = args.variant_a.split() if args.variant_a else []
     vb = args.variant_b.split() if args.variant_b else []
 
     results = []
     for algo in [a.strip() for a in args.algos.split(",") if a.strip()]:
         time.sleep(args.cooldown)
-        warm_a = run(args.binary, algo, args.backend, va, args.warmup)
+        warm_a = run(bin_a, algo, args.backend, va, args.warmup)
         time.sleep(args.cooldown)
-        warm_b = run(args.binary, algo, args.backend, vb, args.warmup)
+        warm_b = run(bin_b, algo, args.backend, vb, args.warmup)
         samples_a, samples_b = [], []
         sequences = [
-            [("A", va), ("B", vb), ("B", vb), ("A", va)],
-            [("B", vb), ("A", va), ("A", va), ("B", vb)],
+            [("A", bin_a, va), ("B", bin_b, vb), ("B", bin_b, vb), ("A", bin_a, va)],
+            [("B", bin_b, vb), ("A", bin_a, va), ("A", bin_a, va), ("B", bin_b, vb)],
         ][:args.sequences]
         for sequence in sequences:
-            for tag, variant in sequence:
+            for tag, bpath, variant in sequence:
                 time.sleep(args.cooldown)
-                value = run(args.binary, algo, args.backend, variant, args.seconds)
+                value = run(bpath, algo, args.backend, variant, args.seconds)
                 (samples_a if tag == "A" else samples_b).append(value)
         clean_a = [v for v in samples_a if v]
         clean_b = [v for v in samples_b if v]

@@ -30,17 +30,19 @@ This directory holds **benchmark harnesses, raw JSON measurements (`bench/result
 
 > `sm_75` SASS profile for `ed25519`: **1,104 instructions per 2 hashes, 56 registers, 0 spills** — reaching **~88–93%** of T4's theoretical INT32 issue ceiling (`7.37 GH/s`).
 
-### Isolated Optimization Ablations
+### Isolated Optimization Ablations & Compile-Time Switches
 
-| Experiment | Measured Effect | Default Policy |
+Ablation variants are controlled via **compile-time preprocessor macros** (`CXXFLAGS="-D..."`), avoiding any runtime branching or extra stream/buffer allocations in production builds:
+
+| Experiment | Measured Effect | Production Default & Compile-Time Macro |
 |---|---|---|
 | **Single-kernel fusion + GF(2) Chunk-0 schedule** | **+50% (Ed25519) / +93% (Cv25519)** | Always enabled |
 | **Metal `#pragma clang loop unroll(full)` fix** | **4.83× Ed25519** (`0.78 → 3.77 GH/s`), **3.13× Cv25519** (`0.66 → 2.08 GH/s`) | Always enabled (eliminates `wA`/`wB` thread-local spills; Metal beats Apple OpenCL by `1.02×`–`8.4×`) |
-| **CUDA `LOP3.B32` + Funnel Shift** | **+6.5% to +13.6%** on Ed25519 (`6.03 → 6.85 GH/s`) | Enabled (`--disable-lop3`, `--disable-funnel` retained for A/B tests) |
-| **Round-75 Warp-Ballot Early Exit** | **+1%..10.5%** on T4 Ed25519, **~3×** on Metal RSA; `-6%` on T4 Cv25519; per-thread branch `-6.1%` | `--early-exit=auto` (warp ballot ON except Cv25519; `--early-exit=thread` kept only for experiments) |
-| **Pipeline Slots (`1` vs `2`)** | **1 slot is +2.9% faster** on T4 & M4 Pro fast curves | `--slots=1` default (`--slots=2` useful only when slow CPU keygen starves GPU) |
+| **CUDA `LOP3.B32` + Funnel Shift** | **+6.5% to +13.6%** on Ed25519 (`6.03 → 6.85 GH/s`) | `GPG_CUDA_USE_LOP3=1`, `GPG_CUDA_USE_FUNNEL=1` (`0` = portable logic/shifts) |
+| **Round-75 Warp-Ballot Early Exit** | **+1%..10.5%** on T4 Ed25519, **~3×** on Metal RSA; `-6%` on T4 Cv25519; per-thread branch `-6.1%` | `GPG_EARLY_EXIT_MODE=0` (`0`=auto [ON except Cv25519], `1`=forced ON, `2`=forced OFF, `3`=per-thread branch) |
+| **Pipeline Slots (`1` vs `2`)** | **1 slot is +2.9% faster** on T4 & M4 Pro fast curves | `GPG_PIPELINE_SLOTS=1` (`2` allocates dual streams/queues/buffers across all backends) |
 | **Block Size (`64..1024`)** | `256` best or tied across all 22 algorithms (`1024` hits T4 SHA-256 register launch limit) | `-w 256` default |
-| **Unrolled vs Compact Extra Chunks** | Unrolled is **+6.8% (RSA-2048)** and **+17% (RSA-4096)** faster | Unrolled `WK[0..79]` default (`--no-unroll-extra` kept for A/B tests) |
+| **Unrolled vs Compact Extra Chunks** | Unrolled is **+6.8% (RSA-2048)** and **+17% (RSA-4096)** faster | `GPG_UNROLL_EXTRA_CHUNKS=1` (`0` emits `#pragma unroll 1` on CUDA/HIP) |
 
 ---
 
@@ -67,30 +69,41 @@ This directory holds **benchmark harnesses, raw JSON measurements (`bench/result
 
 ---
 
-## 4. Cross-Hardware Scaling Model
+## 4. Cross-Hardware Scaling & `x{N}` Vanity ETA (`N` Identical Hex Digits)
 
-Unmeasured GPUs and Apple Silicon models in the README charts are scaled from **measured Tesla T4 (`6.6 GH/s` Ed25519)** and **measured Apple M4 Pro (`3.77 GH/s` Ed25519)**:
+Unmeasured GPUs and Macs are scaled from **measured Tesla T4 (`6.6 GH/s` Ed25519)** and **measured Apple M4 Pro (`3.77 GH/s` Ed25519)** via `SMs/CUs × Boost Clock × INT32_per_SM` (`64` for Turing/Ampere/Ada, `128` for Blackwell `RTX 5090`, `0.85` wave factor for AMD RDNA; **±25–35%**).
 
-- **NVIDIA CUDA**: proportional to `SMs × Boost Clock × INT32_per_SM` (`64` for Turing/Ampere/Ada; `128` for Blackwell `RTX 5090`).
-- **AMD ROCm/HIP**: proportional to `CUs × Boost Clock × 64 × 0.85` (wave efficiency factor).
-- **Apple Silicon Metal**: proportional to `GPU Cores × Architecture Factor` anchored to M4 Pro 16C (`0.60×` M4 10C, `1.30×` M1 Max 32C, `2.05×` M3 Max 40C, `2.25×` M4 Max 40C, `3.42×` M2 Ultra 76C).
-- Uncertainty band: **±25–35%** depending on board power limits and thermal headroom.
+For an **$N$-identical-hex vanity suffix `x{N}`** (`0{N}|1{N}|...|f{N}`), expected hashes are **$E[H] = 16^{N-1} = 2^{4(N-1)}$** (a fixed $N$-hex literal requires $\times 16$ more hashes):
+
+| Device | Spec | Ed25519 | `x{10}` (`36-bit`) | `x{12}` (`44-bit`) | `x{14}` (`52-bit`) | `x{16}` (`60-bit`, 16-Same Hex) |
+|---|---|---:|---:|---:|---:|---:|
+| **M4 Pro CPU* (★ Measured)** | 12 Threads | 0.103 GH/s | 11 min | 47 hr | 1.4 yr | 354 yr |
+| **Apple M4 (≈ Scaled)** | 10C Metal | ~2.26 GH/s | 30 s | 2.2 hr | 23 d | 16 yr (5,905 d) |
+| **M4 Pro Metal* (★ Measured)** | 16C Metal | **3.77 GH/s** | **18 s** | **1.3 hr** | **14 d** | **9.7 yr (3,540 d)** |
+| **RTX 3060 (≈ Scaled)** | 28 SM · 1.78 GHz | ~5.2 GH/s | 13 s | 56 min | 10 d | 7.0 yr (2,566 d) |
+| **RTX 4060 / RX 6600 (≈)** | 24 SM / 28 CU | ~6.1 GH/s | 11 s | 48 min | 8.5 d | 6.0 yr (2,188 d) |
+| **Tesla T4 / 3060 Ti (★)** | 40 SM · 1.59 GHz | **6.6 GH/s** | **10 s** | **44 min** | **7.9 d** | **5.5 yr (2,022 d)** |
+| **Apple M4 Max (≈ Scaled)** | 40C Metal | ~8.5 GH/s | 8.1 s | 35 min | 6.1 d | 4.3 yr (1,575 d) |
+| **RTX 3080 / 4070 (≈)** | 68 / 46 SM | ~12.0 GH/s | 5.7 s | 24 min | 4.3 d | 3.0 yr (1,112 d) |
+| **M2 Ultra / RX 7800 XT (≈)** | 76C / 60 CU | ~12.9 GH/s | 5.3 s | 23 min | 4.0 d | 2.8 yr (1,034 d) |
+| **RTX 4080S / RX 7900 XTX** | 80 SM / 96 CU | ~21.2 GH/s | 3.2 s | 14 min | 2.5 d | 1.7 yr (629 d) |
+| **RTX 4090 (≈ Scaled)** | 128 SM · 2.52 GHz | ~33.5 GH/s | 2.1 s | 8.8 min | 37 hr | **398 d (~1.1 yr)** |
+| **RTX 5090 (≈ Scaled)** | 170 SM · 2.40 GHz | ~84.7 GH/s | 0.8 s | 3.5 min | 15 hr | **158 d (~5.2 mo)** |
 
 ---
 
-## 5. Raw Data & Reproducibility
+## 5. Reproducing Ablations & Benchmarks
 
-- **Raw JSON logs**: [`results/`](results/) (`t4-*.json` for Tesla T4 CUDA baselines/ablations; `local-m4pro-metal-*.json` for M4 Pro Metal baselines/sweeps).
-- **Run local ABBA sweep**:
-  ```bash
-  python3 bench/abba_matrix.py --backend metal --algos ed25519,cv25519,rsa2048 --seconds 5 --cooldown 3
-  ```
-- **Run CUDA V0 vs Current comparison** (Linux GPU or [`colab_bench.ipynb`](colab_bench.ipynb)):
-  ```bash
-  python3 bench/bench.py --seconds 15 --runs 3 --out /tmp/gpg_bench.json
-  ```
-- **Internal CLI flags for kernel A/B ablation** (accepted by the binary, omitted from `--help` to keep everyday CLI usage clean):
-  - `--disable-lop3` — emit portable boolean expressions instead of inline PTX `lop3.b32` (CUDA)
-  - `--disable-funnel` — emit shifts instead of `__funnelshift_l` (CUDA)
-  - `--no-unroll-extra` — emit `#pragma unroll 1` on extra SHA-1 chunks (CUDA/HIP)
-  - `--early-exit=thread` — per-thread Round-75 branch instead of warp ballot
+```bash
+# Build baseline binary (A) and a compile-time ablation variant (B), e.g. 2 pipeline slots:
+make clean && make -j
+cp gpg-fingerprint-filter-gpu /tmp/gpg-bin-a && cp -R backends /tmp/backends-a
+
+make clean && make -j CXXFLAGS="-O3 -std=c++17 -Wall -Wextra -pthread -DGPG_PIPELINE_SLOTS=2"
+GPG_FILTER_BACKEND_DIR=/tmp/backends-a python3 bench/abba_matrix.py \
+  --binary-a /tmp/gpg-bin-a --binary-b ./gpg-fingerprint-filter-gpu \
+  --backend metal --algos ed25519,cv25519 --seconds 5 --cooldown 3
+
+# CUDA V0 (740efd8) vs Current comparison (Linux GPU or bench/colab_bench.ipynb):
+python3 bench/bench.py --seconds 15 --runs 3 --out /tmp/gpg_bench.json
+```

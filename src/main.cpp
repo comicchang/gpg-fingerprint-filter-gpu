@@ -58,11 +58,6 @@ struct Config {
     size_t gpg_thread = 0;             // 0 = auto hardware_concurrency
     uint64_t target_count = 1;         // 0 = unlimited
     bool distinct_vars = false;
-    std::string early_exit = "auto"; // auto | on | off (Round-75 warp pruning)
-    int slots = 1;                   // 1 = single-stream, 2 = dual-stream pipeline
-    bool disable_lop3 = false;       // CUDA source ablation: boolean forms instead of LOP3 PTX
-    bool disable_funnel = false;     // CUDA source ablation: shifts instead of __funnelshift_l
-    bool unroll_extra = true;        // Unroll the intermediate SHA-1 chunk loop
     bool dry_run = false;
     bool dump_kernel = false;
     bool device_info = false;
@@ -309,8 +304,6 @@ void print_help() {
     printf("                                primary: cv448 to ed448, or x25519-v6 to ed25519-v6.\n");
     printf("                                Without it, these algorithms save raw secret-subkey packets.\n");
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
-    printf("      --early-exit <auto|on|off> Round-75 SHA-1 warp pruning [default: auto]\n");
-    printf("      --slots <1|2>             In-flight pipeline slots per device [default: 1]\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
     printf("  -h, --help                    Show this help message\n");
@@ -507,19 +500,10 @@ static int run_search(const Config &conf) {
     }
 
     const std::string canonical_algo = GPGKey::normalize_algorithm(conf.algorithm);
-    const bool auto_early_exit = canonical_algo != "cv25519";
-    const bool early_exit_enabled = conf.early_exit == "on" || conf.early_exit == "thread"
-                                        ? true
-                                        : (conf.early_exit == "off" ? false : auto_early_exit);
-
     PatternCompileOptions popts;
     popts.distinct_vars = conf.distinct_vars;
     popts.sha256 = GPGKey::is_sha256_algorithm(conf.algorithm);
-    popts.early_exit_r75 = early_exit_enabled;
-    popts.disable_lop3 = conf.disable_lop3;
-    popts.disable_funnel = conf.disable_funnel;
-    popts.early_exit_thread = conf.early_exit == "thread";
-    popts.unroll_extra = conf.unroll_extra;
+    popts.early_exit_r75 = (canonical_algo != "cv25519");
     CompiledPattern compiled = compile_pattern_spec(pattern_str, popts);
 
     // Kernel dialect used by --dump-kernel/--dry-run. The CPU backend has no kernel dialect at
@@ -698,10 +682,8 @@ static int run_search(const Config &conf) {
                 }
             };
 
-            const int pipeline_slots = conf.slots;
-            // T4 measurement: one slot beats two slightly (keygen is not the bottleneck there).
-            // Prime the pipeline (one or two slots in flight).
-            for (int slot = 0; slot < pipeline_slots; slot++) {
+            constexpr int kPipelineSlots = GpuDeviceRunner::NUM_SLOTS;
+            for (int slot = 0; slot < kPipelineSlots; slot++) {
                 if (g_stop_signal || stop_all.load(std::memory_order_relaxed)) break;
                 auto key_opt = key_worker.recv_key();
                 if (!key_opt.has_value()) break;
@@ -717,11 +699,11 @@ static int run_search(const Config &conf) {
                 auto key_opt = key_worker.recv_key();
                 if (!key_opt.has_value()) break;
                 runner->submit_async(cur_slot, std::move(*key_opt), base_time);
-                cur_slot = (cur_slot + 1) % pipeline_slots;
+                cur_slot = (cur_slot + 1) % kPipelineSlots;
             }
 
             // Drain remaining in-flight slot(s)
-            for (int slot = 0; slot < pipeline_slots; slot++) {
+            for (int slot = 0; slot < kPipelineSlots; slot++) {
                 if (runner->slot_busy(slot)) {
                     auto batch = runner->collect_slot(slot);
                     handle_batch(batch);
@@ -916,27 +898,6 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--distinct-vars") {
                 reject_inline();
                 conf.distinct_vars = true;
-            } else if (arg == "--early-exit") {
-                conf.early_exit = to_lower_ascii(value(arg));
-                if (conf.early_exit != "auto" && conf.early_exit != "on" &&
-                    conf.early_exit != "off" && conf.early_exit != "thread")
-                    throw CliUsageError("--early-exit must be auto, on, off, or thread (got '" +
-                                        conf.early_exit + "')");
-            } else if (arg == "--slots") {
-                uint64_t slots = parse_strict_u64(value(arg), "--slots");
-                if (slots < 1 || slots > static_cast<uint64_t>(GpuDeviceRunner::NUM_SLOTS))
-                    throw CliUsageError("--slots must be in [1, " +
-                                        std::to_string(GpuDeviceRunner::NUM_SLOTS) + "]");
-                conf.slots = static_cast<int>(slots);
-            } else if (arg == "--disable-lop3") {
-                reject_inline();
-                conf.disable_lop3 = true;
-            } else if (arg == "--disable-funnel") {
-                reject_inline();
-                conf.disable_funnel = true;
-            } else if (arg == "--no-unroll-extra") {
-                reject_inline();
-                conf.unroll_extra = false;
             } else if (arg == "--dry-run") {
                 reject_inline();
                 conf.dry_run = true;

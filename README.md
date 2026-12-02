@@ -71,15 +71,22 @@ High-throughput **OpenPGP v4**, **LibrePGP v5**, and **OpenPGP v6 (RFC 9580)** v
 
 ## Expected Search Time (Vanity ETA)
 
+Baseline vanity definition: **$N$ identical hex digits** (`x{N}` in the Pattern DSL, i.e., any one character in `0-9a-f` repeated $N$ times: `0{N}|1{N}|...|f{N}`). Because 16 choices out of $16^N$ qualify, the expected work is **$E[H] = 16^{N-1} = 2^{4(N-1)}$ hashes** (50% median chance at $0.693 \times E[T]$).
+
 <p align="center">
-  <img src="docs/assets/vanity-eta-matrix.svg" alt="Expected Time for X-Digit Vanity Fingerprints Across Platforms" width="100%">
+  <img src="docs/assets/vanity-eta-matrix.svg" alt="Expected Time for N-Identical-Hex Vanity Fingerprints Across Platforms" width="100%">
 </p>
 
-- **Mean vs Median**: $E[T] = N_{\text{hashes}} / \text{Hashrate}$ is the expected average wait; you have a **50% chance** of hitting a match by $0.693 \times E[T]$.
-- **Smart Pattern Design**:
-  - **Repeated digits (`x{10}`)** match any of `00..0`–`ff..f`, making them **$16\times$ faster** than a fixed 10-hex word (`18 s` vs `4.9 min` on M4 Pro Metal; `2.1 s` vs `33 s` on RTX 4090).
-  - **OR-clauses (`deadbeef00|cafebabe00|8888888888|x{10}`)** test multiple patterns in one fused kernel pass with zero hash overhead, dividing wait time linearly.
-  - **Decimal suffixes (`[0-9]{16}`)** require $10^{16}$ ($\approx 2^{53.2}$) hashes instead of $16^{16}$ ($2^{64}$), turning an 89-year T4 search into ~18 days (`1.4 days` on RTX 5090).
+| Vanity Length (`x{N}`) | Difficulty (`E[H]`) | M4 Pro CPU* (`103 MH/s`) | M4 Pro Metal* (`3.77 GH/s`) | Tesla T4 (`6.6 GH/s`) | RX 7900 XTX (`~21.2 GH/s`) | RTX 4090 (`~33.5 GH/s`) | RTX 5090 (`~84.7 GH/s`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`x{8}`** (8-same hex) | `28-bit` ($2.68 \times 10^8$) | 2.6 s | 71 ms | 41 ms | 13 ms | 8 ms | 3 ms |
+| **`x{10}`** (10-same hex) | `36-bit` ($6.87 \times 10^{10}$) | 11 min | 18 s | 10 s | 3.2 s | 2.1 s | 0.8 s |
+| **`x{12}`** (12-same hex) | `44-bit` ($1.76 \times 10^{13}$) | 47 hr | 1.3 hr | 44 min | 14 min | 8.8 min | 3.5 min |
+| **`x{14}`** (14-same hex) | `52-bit` ($4.50 \times 10^{15}$) | 1.4 yr | 14 d | 7.9 d | 2.5 d | 37 hr | 15 hr |
+| **`x{16}`** (16-same hex) | `60-bit` ($1.15 \times 10^{18}$) | 354 yr | 9.7 yr | 5.5 yr (2,022 d) | 1.7 yr (629 d) | **398 d (~1.1 yr)** | **158 d (~5.2 mo)** |
+
+- **Fixed $N$-hex literal (`deadbeef` vs `x{8}`)**: Only 1 out of $16^N$ strings matches instead of 16, so multiply the `x{N}` time by **`×16`** (equivalent to the `x{N+1}` row in the chart above).
+- **OR-clauses (`x{12}|(xy){6}|deadbeefcafe`)**: Combine multiple patterns in one pass with zero extra hash cost to divide wait time linearly.
 
 ---
 
