@@ -68,30 +68,42 @@ Apple M4 Pro columns report **sequential 3-run medians on AC Power** ([`local-m4
 
 ---
 
-## 4. Cross-Hardware Scaling & 16-Hex Vanity ETA (`x{16}` vs Exact `16-Hex`)
+## 4. Cross-Hardware ETA (`x{16}` and exact 16-hex)
 
-Unmeasured GPUs and Macs are scaled from **measured Tesla T4 (`6.6 GH/s` Ed25519)** and **measured AC-powered Apple M4 Pro (`3.59 GH/s` Ed25519)** via `SMs/CUs × Boost Clock × INT32_per_SM` (`64` for Turing/Ampere/Ada, `128` for Blackwell `RTX 5090`, `0.85` wave factor for AMD RDNA; **±25–35%**).
+Three backend lines, each with its own measured anchor. `x{16}` = 16 identical hex digits (60-bit, `1.153e18` hashes); exact 16-hex = one given value (64-bit, `1.845e19` hashes).
 
-- **`x{N}` ($N$ identical hex digits, `0{N}|..|f{N}`)**: $16$ valid strings out of $16^N \implies E[H] = 16^{N-1} = 2^{4(N-1)}$ (**`60.0 bits`** for `x{16}`, $1.153 \times 10^{18}$ hashes).
-- **Exact $N$-hex (`== given value`, e.g. `8888888888888888` or `deadbeefdeadbeef`)**: $1$ valid string out of $16^N \implies E[H] = 16^N = 2^{4N}$ (**`64.0 bits`** for 16-hex, $1.845 \times 10^{19}$ hashes — `×16` slower than `x{16}`).
-- *(Contrast: `[0-9]{16}` — any 16 decimal digits merely excluding `a–f` — has probability $(10/16)^{16}$, i.e. only **`10.85 bits` / ~1,845 hashes**).*
+### Metal / Apple Silicon — anchor: M4 Pro 16C ★3.59 GH/s = 100%
 
-| Device | Spec | Ed25519 | `x{10}` (`36-bit`) | `x{12}` (`44-bit`) | `x{16}` (`60-bit`, 16-Same) | `16-Hex == Given` (`64-bit`) |
-|---|---|---:|---:|---:|---:|---:|
-| **M4 Pro CPU (★ AC Measured)** | 12 Threads | 0.101 GH/s | 11 min | 48 hr | 361 yr | 5,771 yr |
-| **Apple M4 (≈ Scaled)** | 10C Metal | ~2.15 GH/s | 32 s | 2.3 hr | 17.0 yr (6,208 d) | 272 yr (99,321 d) |
-| **M4 Pro Metal (★ AC Measured)** | 16C Metal | **3.59 GH/s** | **19 s** | **1.4 hr** | **10.2 yr (3,717 d)** | **163 yr (59,472 d)** |
-| **RTX 3060 (≈ Scaled)** | 28 SM · 1.78 GHz | ~5.2 GH/s | 13 s | 56 min | 7.0 yr (2,566 d) | 112 yr (41,055 d) |
-| **RTX 4060 / RX 6600 (≈)** | 24 SM / 28 CU | ~6.1 GH/s | 11 s | 48 min | 6.0 yr (2,188 d) | 96 yr (35,001 d) |
-| **Tesla T4 / 3060 Ti (★)** | 40 SM · 1.59 GHz | **6.6 GH/s** | **10 s** | **44 min** | **5.5 yr (2,022 d)** | **88.6 yr (32,349 d)** |
-| **Apple M4 Max (≈ Scaled)** | 40C Metal | ~8.1 GH/s | 8.5 s | 36 min | 4.5 yr (1,651 d) | 72 yr (26,419 d) |
-| **RTX 3080 / 4070 (≈)** | 68 / 46 SM | ~12.0 GH/s | 5.7 s | 24 min | 3.0 yr (1,112 d) | 49 yr (17,792 d) |
-| **M2 Ultra / RX 7800 XT (≈)** | 76C / 60 CU | ~12.5 GH/s | 5.5 s | 23 min | 2.9 yr (1,068 d) | 47 yr (17,080 d) |
-| **RTX 4080S / RX 7900 XTX** | 80 SM / 96 CU | ~21.2 GH/s | 3.2 s | 14 min | 1.7 yr (629 d) | 27.6 yr (10,071 d) |
-| **RTX 4090 (≈ Scaled)** | 128 SM · 2.52 GHz | ~33.5 GH/s | 2.1 s | 8.8 min | **398 d (~1.1 yr)** | **17.4 yr (6,373 d)** |
-| **RTX 5090 (≈ Scaled)** | 170 SM · 2.40 GHz | ~84.7 GH/s | 0.8 s | 3.5 min | **158 d (~5.2 mo)** | **6.9 yr (2,521 d)** |
+| Chip | GPU | GH/s | vs M4 Pro | `x{16}` | 16-Hex == Given |
+|---|---:|---:|---:|---:|---:|
+| M1 Pro | 16C | ~2.15 | 60% | 17 yr | 272 yr |
+| M2 Pro | 19C | ~2.77 | 77% | 13 yr | 211 yr |
+| M3 Pro | 18C | ~3.06 | 85% | 12 yr | 191 yr |
+| **M4 Pro** | 16C | **3.59** ★ | **100%** | **10 yr** | **163 yr** |
+| M5 Pro | 20C | ~5.18 | 144% | 7.1 yr | 113 yr |
+| M6 | 12C | ~3.65 | 102% | 10 yr | 160 yr |
 
----
+### CUDA / NVIDIA — anchor: Tesla T4 ★6.51 GH/s = 100%
+
+| GPU | SM | GH/s | vs T4 | `x{16}` | 16-Hex == Given |
+|---|---:|---:|---:|---:|---:|
+| **Tesla T4** | 40 | **6.51** ★ | **100%** | **5.6 yr** | **90 yr** |
+| RTX 4060 | 24 | ~6.10 | 94% | 6.0 yr | 96 yr |
+| RTX 4070 | 46 | ~11.8 | 181% | 3.1 yr | 49 yr |
+| RTX 4090 | 128 | ~33.5 | 515% | 1.1 yr | 17 yr |
+| RTX 5090 | 170 | ~84.7 | 1301% | 158 d | 6.9 yr |
+
+### ROCm / AMD — no measured anchor (CU-scaled, ±35%)
+
+| GPU | CU | GH/s | `x{16}` | 16-Hex == Given |
+|---|---:|---:|---:|---:|
+| RX 6600 | 28 | ~6.1 | 6.0 yr | 96 yr |
+| RX 7800 XT | 60 | ~12.5 | 2.9 yr | 47 yr |
+| RX 7900 XTX | 96 | ~21.2 | 1.7 yr | 28 yr |
+
+★ measured in this repo · others derived: Apple via median of 3DMark Steel Nomad Lite / Wild Life Extreme / GB6 Compute ratios vs M4 Pro (±20%); NVIDIA/AMD via SM/CU × clock scaling (±25–35%). CPU (M4 Pro 12T, 0.101 GH/s) is in §3.
+
+Sources: [NanoReview](https://nanoreview.net/), [Notebookcheck](https://www.notebookcheck.net/), [3DMark](https://www.3dmark.com/).
 
 ## 5. Reproducing Ablations & Benchmarks
 

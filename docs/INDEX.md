@@ -16,5 +16,4 @@ User and developer reference documentation lives in `docs/`. Hardware benchmark 
 ### Visual Assets (`docs/assets/`)
 - [`openpgp-vanity-keys.svg`](assets/openpgp-vanity-keys.svg) — Hero banner
 - [`search-pipeline.svg`](assets/search-pipeline.svg) — CPU keygen → GPU fused timestamp search → CPU verification pipeline
-- [`platform-algorithm-hashrate.svg`](assets/platform-algorithm-hashrate.svg) — Multi-platform × multi-algorithm hashrate chart & heatmap
-- [`vanity-eta-matrix.svg`](assets/vanity-eta-matrix.svg) — Expected search time for 6–16 digit vanity patterns across platforms
+- [`backend-eta-ladders.svg`](assets/backend-eta-ladders.svg) — 16-hex vanity ETA by backend (Metal / CUDA / ROCm), measured anchors + derived points
