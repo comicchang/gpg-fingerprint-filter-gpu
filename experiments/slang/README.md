@@ -1,0 +1,46 @@
+# Slang Experiments (Feasibility / Codegen Probes)
+
+**Status:** research prototype only. This directory does **not** contain a Slang backend, a
+build integration, or a functional rewrite of the search tool. It preserves the probes and the
+evidence gathered while evaluating Slang as a future single-source kernel language.
+
+The decision document is [`docs/slang-rewrite-feasibility.md`](../../docs/slang-rewrite-feasibility.md).
+
+## Contents
+
+| File | Purpose |
+|---|---|
+| `sha1_probe.slang` | SHA-1-shaped 2-way ILP probe with target-specific `warpAll` for CUDA/Metal/SPIR-V |
+| `inline_ptx_probe.slang` | Verifies `lop3.b32` + `__funnelshift_l` survive Slang's CUDA target |
+| `compile_probe.sh` | Compiles both probes to CUDA source, SPIR-V assembly, and Metal source |
+
+## What the probes showed (Slang v2026.23.1)
+
+- With `[ForceUnroll]` + `__target_switch` intrinsics, the 2-way/80-round probe generated:
+  **0 `__ballot_sync`**, one `__all_sync` (CUDA), one `OpGroupNonUniformAll` (SPIR-V), one
+  `simd_all` (Metal), and a fully unrolled kernel.
+- Using the portable `WaveActiveAnyTrue` instead injected **14 `__ballot_sync`** into CUDA
+  control flow; do not use portable wave intrinsics in the hot loop.
+- `inline_ptx_probe.slang` generated the expected `asm("lop3.b32 ... 0xca")` and
+  `__funnelshift_l` calls in CUDA source, so the hand-written CUDA hot-path is expressible.
+- Slang target list: CUDA, Vulkan/SPIR-V, Metal, CPU, D3D12/11, WebGPU. **No HIP/ROCm and no
+  OpenCL target**; `slang-rhi` also has no HIP/OpenCL backend.
+
+## Run
+
+```bash
+# Requires a Slang binary release; v2026.23.1 was used.
+export SLANGC=/path/to/slangc
+./experiments/slang/compile_probe.sh /tmp/gpg-slang-probe
+```
+
+The script only emits source/assembly. It does not build the tool, run a GPU, or modify any
+production file.
+
+## What is missing
+
+- No runtime GPU A/B against the hand-written CUDA/Vulkan/Metal kernels.
+- No Slang backend/runner in `src/backends/`.
+- No pattern-specific SWAR code generation, no `fast_25519`/keygen integration, no host-side
+  reflection/binding implementation.
+- No AMD HIP path; a Slang-based AMD path would have to be Vulkan, not HIP.
