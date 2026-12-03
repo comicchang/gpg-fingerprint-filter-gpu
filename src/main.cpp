@@ -8,6 +8,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -521,7 +522,9 @@ static int run_search(const Config &conf) {
         if (cpu_dialect)
             throw CliUsageError("--dump-kernel requires a GPU backend (cuda|metal|opencl|hip|vulkan); "
                                 "the cpu backend has no kernel source");
-        std::cout << generate_fused_kernel(backend_kind, est_chunks, compiled);
+        const char *sg = std::getenv("GPG_VULKAN_SUBGROUP");
+        const bool dump_vk_subgroup = backend_kind == GpuBackendKind::Vulkan && sg && std::atoi(sg) != 0;
+        std::cout << generate_fused_kernel(backend_kind, est_chunks, compiled, dump_vk_subgroup);
         return 0;
     }
 
@@ -534,10 +537,17 @@ static int run_search(const Config &conf) {
     printf("Algorithm : %s (%u SHA-%s chunk%s)\n",
            canonical_algo.c_str(), est_chunks, popts.sha256 ? "256" : "1",
            est_chunks > 1 ? "s" : "");
+    const char *early_exit = !compiled.can_early_exit_r75
+                                 ? "OFF"
+                                 : backend_kind == GpuBackendKind::OpenCl
+                                       ? "OFF (no ballot)"
+                                       : backend_kind == GpuBackendKind::Vulkan
+                                             ? "ON (subgroup if available)"
+                                             : "ON";
     printf("Pattern   : %zu clause%s | Round-75 Early-Exit: %s | Distinct vars: %s\n",
            compiled.clauses.size(),
            compiled.clauses.size() > 1 ? "s" : "",
-           compiled.can_early_exit_r75 ? "ON" : "OFF",
+           early_exit,
            conf.distinct_vars ? "ON" : "OFF");
     if (compiled.estimated_hit_probability > 0.0) {
         double expected_hashes = 1.0 / compiled.estimated_hit_probability;

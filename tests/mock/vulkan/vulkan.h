@@ -67,6 +67,8 @@ typedef enum VkStructureType {
     VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO = 40,
     VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO = 42,
     VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO = 18,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059000,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES = 1000094000,
 } VkStructureType;
 
 typedef enum VkPhysicalDeviceType {
@@ -144,6 +146,24 @@ typedef struct VkPhysicalDeviceProperties {
     uint8_t pipelineCacheUUID[16];
     VkPhysicalDeviceLimits limits;
 } VkPhysicalDeviceProperties;
+
+typedef struct VkPhysicalDeviceSubgroupProperties {
+    VkStructureType sType;
+    void *pNext;
+    uint32_t subgroupSize;
+    VkFlags supportedStages;
+    VkFlags supportedOperations;
+    VkBool32 quadOperationsInAllStages;
+} VkPhysicalDeviceSubgroupProperties;
+
+typedef struct VkPhysicalDeviceProperties2 {
+    VkStructureType sType;
+    void *pNext;
+    VkPhysicalDeviceProperties properties;
+} VkPhysicalDeviceProperties2;
+
+#define VK_SUBGROUP_FEATURE_BASIC_BIT 0x00000001u
+#define VK_SUBGROUP_FEATURE_VOTE_BIT 0x00000002u
 
 typedef struct VkDeviceQueueCreateInfo {
     VkStructureType sType;
@@ -384,6 +404,16 @@ static inline VkResult vkEnumerateDeviceExtensionProperties(VkPhysicalDevice, co
 }
 static inline void vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties *p) {
     if (p) *p = VkPhysicalDeviceProperties{};
+}
+static inline void vkGetPhysicalDeviceProperties2(VkPhysicalDevice,
+                                                  VkPhysicalDeviceProperties2 *p) {
+    if (!p) return;
+    *p = VkPhysicalDeviceProperties2{};
+    if (p->pNext) {
+        auto *sub = static_cast<VkPhysicalDeviceSubgroupProperties *>(p->pNext);
+        sub->subgroupSize = 0;
+        sub->supportedOperations = 0;
+    }
 }
 static inline void vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice, uint32_t *count,
                                                             VkQueueFamilyProperties *) {

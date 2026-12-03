@@ -41,7 +41,7 @@ High-throughput **OpenPGP v4**, **LibrePGP v5**, and **OpenPGP v6 (RFC 9580)** v
 | 🔴 **`hip`** (`rocm`) | AMD RDNA / CDNA GPUs (ROCm) | `libhiprtc` | `v_alignbit_b32` / `v_lop3_b32` + wave32/wave64 `__all` prune |
 | 🍎 **`metal`** | Apple Silicon Macs (`M1` → `M4` series) | Metal `newLibraryWithSource:` | `constant` cache broadcast + `#pragma clang loop unroll(full)` + `simd_all` |
 | 🔵 **`opencl`** | Cross-vendor OpenCL 1.2 GPUs (Intel / AMD / NVIDIA / Apple) | `clBuildProgram` | `rotate()` + 2-way ILP + GF(2) precomputed schedules |
-| 🟣 **`vulkan`** (`vk`) | Cross-platform Vulkan 1.1 Compute ICDs | GLSL 4.50 → SPIR-V (`shaderc` / `glslangValidator`) | Pure 32-bit `std430` + 8-byte push constants (zero GLSL extensions) |
+| 🟣 **`vulkan`** (`vk`) | Cross-platform Vulkan 1.1 Compute ICDs | GLSL 4.50 → SPIR-V (`shaderc` / `glslangValidator`) | Pure 32-bit `std430` + 8-byte push constants; subgroup `subgroupAll` Round-75 exit when BASIC+VOTE, full 80 rounds fallback |
 | ⚙️ **`cpu`** | Any x86_64 / ARM64 host (always built-in) | Native C++17 `std::thread` | GF(2) precomp + SWAR matcher (works with zero GPU drivers) |
 
 ### 22 Supported PGP Key Algorithms (`-a`)

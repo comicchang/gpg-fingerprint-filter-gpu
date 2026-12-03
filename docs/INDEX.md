@@ -11,6 +11,8 @@ User and developer reference documentation lives in `docs/`. Hardware benchmark 
 
 ### Experiment Records & Project Governance
 - **[Benchmark & Ablation Records (`bench/`)](../bench/README.md)** — Measured 22-algorithm T4 CUDA & M4 Pro Metal/OpenCL/CPU tables, V0→current ablations, and scaling model.
+- **[Vulkan Subgroup Early-Exit (experimental)](vulkan-subgroup-early-exit.md)** — Runtime `BASIC+VOTE` gating, MoltenVK A/B results, native-GPU test plan, and merge criteria.
+- **[CUDA 4-way ILP Ablation](cuda-4way-ilp-ablation.md)** — Standalone 4-lane kernel register/PTX/occupancy study; not integrated.
 - [CHANGELOG.md](../CHANGELOG.md) · [CONTRIBUTING.md](../CONTRIBUTING.md) · [SECURITY.md](../SECURITY.md) · [LICENSE](../LICENSE) · [NOTICE](../NOTICE)
 
 ### Visual Assets (`docs/assets/`)

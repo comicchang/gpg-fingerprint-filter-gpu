@@ -1832,7 +1832,7 @@ static std::string rewrite_metal_unroll(std::string source) {
 }
 
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
-                                  const CompiledPattern &compiled) {
+                                  const CompiledPattern &compiled, bool vulkan_subgroup) {
     if (compiled.sha256) {
         // The SHA-256 kernel compresses `job.n_blocks` (1 or 2) blocks at run time, so the
         // emitted source is identical for n_chunk 1 and 2: either value is a safe cache key.
@@ -1846,11 +1846,15 @@ std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
     if (n_chunk < 1 || n_chunk > 11)
         throw std::runtime_error("invalid n_chunk for fused kernel generation");
 
-    const KernelDialect &d = dialect_of(backend);
+    KernelDialect d = dialect_of(backend);
     const bool metal = d.metal;
     const bool opencl = d.opencl;
     const bool hip = d.hip;
     const bool vulkan = d.vulkan;
+    // Vulkan only has a subgroup ballot when the device advertises BASIC subgroup ops and the
+    // caller explicitly enables it; otherwise keep the portable full-80-round kernel.
+    if (vulkan && vulkan_subgroup)
+        d.ballot = true;
     // 64-bit literal suffix: MSL has no `unsigned long long` (`ulong` is the 64-bit type);
     // OpenCL C has no `unsigned long long` either (only `long`/`ulong`); GLSL has no 64-bit
     // arithmetic at all, hence the pure 32-bit loop.
@@ -2038,7 +2042,10 @@ struct KernelJobArgs {
     } else if (vulkan) {
         ss << R"GLSL(
 #version 450
-
+)GLSL";
+        if (vulkan_subgroup)
+            ss << "#extension GL_KHR_shader_subgroup_vote : require\n";
+        ss << R"GLSL(
 #define u32 uint
 
 layout(local_size_x_id = 0) in;
@@ -2100,6 +2107,9 @@ u32 lop3_maj(u32 b, u32 c, u32 d) {
     return (b & c) | (b & d) | (c & d);
 }
 )GLSL";
+        if (vulkan_subgroup)
+            ss << "\n// Subgroup-wide convergence primitive used by the Round-75 Early-Exit.\n"
+                  "bool warp_all(bool cond) { return subgroupAll(cond); }\n";
     } else {
         ss << R"CUDA(
 typedef unsigned int u32;
@@ -2259,8 +2269,11 @@ void record_match(u32 offset) {
     }
 }
 
-// No Round-75 early exit: GLSL pruning would need a subgroup-ballot extension, and the spec
-// keeps this dialect free of any GLSL extension dependency (pure 32-bit integer math).
+)GLSL";
+        ss << (vulkan_subgroup
+                   ? "// Round-75 early exit uses GL_KHR_shader_subgroup_vote's subgroupAll.\n"
+                   : "// No Round-75 early exit: extension-free, full 80 rounds.\n");
+        ss << R"GLSL(
 void main() {
     const u32 base_time = params.base_time;
     const u32 total_offsets = params.total_offsets;
@@ -2302,9 +2315,27 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
     auto emit_early_exit_skip = [&](int indent) {
         const std::string pad(static_cast<size_t>(indent), ' ');
 #if GPG_EARLY_EXIT_MODE == 3
-        ss << pad << "if (!(passA || passB)) continue;\n";
+        if (vulkan) {
+            ss << pad << "if (!(passA || passB)) {\n"
+               << pad << "    if (offA > 0xFFFFFFFFu - step) break;\n"
+               << pad << "    offA += step;\n"
+               << pad << "    continue;\n"
+               << pad << "}\n";
+        } else {
+            ss << pad << "if (!(passA || passB)) continue;\n";
+        }
 #else
-        ss << pad << "if (warp_all(!(passA || passB))) continue;\n";
+        if (vulkan) {
+            // Vulkan keeps the increment in the loop body, so `continue` must advance offA here;
+            // otherwise the subgroup loops forever on the skip path.
+            ss << pad << "if (warp_all(!(passA || passB))) {\n"
+               << pad << "    if (offA > 0xFFFFFFFFu - step) break;\n"
+               << pad << "    offA += step;\n"
+               << pad << "    continue;\n"
+               << pad << "}\n";
+        } else {
+            ss << pad << "if (warp_all(!(passA || passB))) continue;\n";
+        }
 #endif
     };
 
@@ -2332,9 +2363,14 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         ss << R"GLSL(
     u32 offA = tid * 2u;
     const u32 step = stride * 2u;
-    for (; offA < total_offsets; ) {
+    // Round up to a multiple of 64 (32 lanes * 2 ILP) so every subgroup stays converged at the
+    // tail. Lanes past total_offsets compute a garbage candidate, but hasA/hasB mask all records.
+    const u32 loop_end = (total_offsets > 0xFFFFFFC0u)
+                             ? total_offsets
+                             : ((total_offsets + 63u) & ~63u);
+    for (; offA < loop_end; ) {
         const u32 offB = offA + 1u;
-        const bool hasA = true;
+        const bool hasA = (offA < total_offsets);
         const bool hasB = (offB < total_offsets);
         const u32 tA = base_time - offA;
         const u32 tB = hasB ? (base_time - offB) : tA;

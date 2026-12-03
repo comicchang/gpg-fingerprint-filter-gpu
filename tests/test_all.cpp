@@ -1826,6 +1826,167 @@ int main() {
                   << ", glslang=" << (have_glslang ? "SPIR-V OK" : "skipped") << ", verified "
                   << got_total_count << " hits across " << tc.n_offsets << " offsets)\n";
     }
+
+    // ---- Opt-in Vulkan subgroup ballot (Round-75 early exit) ----
+#if GPG_EARLY_EXIT_MODE == 0
+    {
+        const std::string sub_name = "vk_ed25519_subgroup_r75";
+        GPGKey key("ed25519");
+        const auto fpr_pkt = key.load_fpr_hash_packet();
+        const bool sha256 = fpr_pkt[0] == 0x9A || fpr_pkt[0] == 0x9B;
+        const uint32_t chunks = sha256 ? GPGKey::expected_hash_chunks("ed25519")
+                                       : sha1_padded_chunk_count(fpr_pkt.size());
+        const CompiledPattern pat = compile_pattern_spec("@pal(4)", {false, sha256});
+        check(pat.can_early_exit_r75, sub_name + " pattern is Round-75 eligible");
+        const std::string vk = generate_fused_kernel(GpuBackendKind::Vulkan, chunks, pat, true);
+
+        check(has_substr(vk, "#extension GL_KHR_shader_subgroup_vote : require"),
+              sub_name + " requires GL_KHR_shader_subgroup_vote");
+        check(has_substr(vk, "subgroupAll"), sub_name + " uses subgroupAll");
+        check(has_substr(vk, "warp_all(!(passA || passB))"),
+              sub_name + " gates the early-exit with warp_all");
+        check(has_substr(vk, "loop_end"), sub_name + " emits the 64-aligned loop_end");
+        check(has_substr(vk, "hasA = (offA < total_offsets)"),
+              sub_name + " masks tail lanes through hasA");
+
+        // ---- glslangValidator: the subgroup variant must still be valid Vulkan SPIR-V ----
+        if (have_glslang) {
+            const std::string tag = std::to_string(platform_compat::process_id()) + "_sub";
+            const std::string src_path = "/tmp/test_vk_" + tag + ".comp";
+            const std::string spv_path = "/tmp/test_vk_" + tag + ".spv";
+            {
+                std::ofstream fout(src_path);
+                fout << vk;
+            }
+            const std::string cmd = "glslangValidator -V --target-env vulkan1.1 -S comp " +
+                                    src_path + " -o " + spv_path + " >/dev/null 2>&1";
+            check(std::system(cmd.c_str()) == 0,
+                  sub_name + " compiles to SPIR-V with glslangValidator");
+            std::ifstream spv(spv_path, std::ios::binary);
+            uint32_t magic = 0;
+            spv.read(reinterpret_cast<char *>(&magic), sizeof(magic));
+            check(spv.good() && magic == 0x07230203u, sub_name + " produced a SPIR-V module");
+            std::remove(src_path.c_str());
+            std::remove(spv_path.c_str());
+        }
+
+        // ---- Execution through the GLSL -> C++ shim ----
+        // subgroupAll is modelled as a one-lane subgroup (subgroupAll(c) == c): a subgroup of one
+        // is trivially converged, and the skip is only taken when the lane's own candidates fail,
+        // so this exercises the early-exit path without changing match semantics.
+        const uint32_t base_time = 0x65010008u;
+        const uint32_t n_offsets = 4099;
+        const std::vector<uint32_t> expected_offsets =
+            expected_offsets_for(key, fpr_pkt, sha256, pat, base_time, n_offsets);
+        check(!expected_offsets.empty(), sub_name + " should have >= 1 expected hit in test window");
+
+        const std::string tag = std::to_string(platform_compat::process_id()) + "_sub";
+        const std::string cpp_path = "/tmp/test_vk_kernel_" + tag + ".cpp";
+        const std::string bin_path = "/tmp/test_vk_kernel_" + tag + ".bin";
+        const std::string job_path = "/tmp/test_vk_job_" + tag + ".bin";
+        std::string shim_src = vk;
+        shim_src = replace_all(shim_src, "#extension GL_KHR_shader_subgroup_vote : require\n", "");
+        {
+            std::ofstream fout(cpp_path);
+            fout << R"CPP(
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+// Vulkan/GLSL built-ins emulated for the CPU shim.
+typedef unsigned int uint;
+#define inout
+#define in
+inline uint atomicAdd(uint &p, uint v) { uint old = p; p += v; return old; }
+// One-lane subgroup model: convergent by construction.
+inline bool subgroupAll(bool cond) { return cond; }
+struct GlVec3 { uint x, y, z; };
+static GlVec3 gl_GlobalInvocationID{0, 0, 0};
+static GlVec3 gl_WorkGroupSize{1, 1, 1};
+static GlVec3 gl_NumWorkGroups{1, 1, 1};
+
+)CPP";
+            fout << glsl_to_cpp_shim(shim_src) << "\n";
+            fout << R"CPP(
+int main() {
+    std::FILE *fp = std::fopen(")CPP" << job_path << R"CPP(", "rb");
+    if (!fp || std::fread(&job, sizeof(job), 1, fp) != 1) return 2;
+    std::fclose(fp);
+
+    params.base_time = )CPP" << base_time << R"CPP(u;
+    params.total_offsets = )CPP" << n_offsets << R"CPP(u;
+
+    std::memset(&out_buf, 0, sizeof(out_buf));
+    gl_WorkGroupSize.x = 32u;
+    gl_NumWorkGroups.x = 4u;
+    for (uint tid = 0; tid < 128u; tid++) {
+        gl_GlobalInvocationID.x = tid;
+        kernel_main();
+    }
+
+    unsigned int n = out_buf.count < MAX_MATCHES ? out_buf.count : MAX_MATCHES;
+    std::printf("%u", out_buf.count);
+    for (unsigned int i = 0; i < n; i++) std::printf(" %u", out_buf.offsets[i]);
+    std::printf("\n");
+    return 0;
+}
+)CPP";
+        }
+
+        {
+            std::ofstream jf(job_path, std::ios::binary);
+            const PreparedSearchJob job = prepare_search_job(key, pat, base_time, n_offsets);
+            jf.write(reinterpret_cast<const char *>(job.payload()),
+                     static_cast<std::streamsize>(job.payload_bytes()));
+        }
+
+        const char *cxx_env = std::getenv("CXX");
+        std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
+        std::string cmd = cxx + " -std=c++17 -O2 -Wall -Wextra -Wno-unknown-pragmas "
+                                "-Wno-unused-function -Wno-unused-parameter -Werror " +
+                          cpp_path + " -o " + bin_path;
+        check(std::system(cmd.c_str()) == 0, "compile subgroup Vulkan kernel on CPU: " + sub_name);
+
+        FILE *pipe = popen(bin_path.c_str(), "r");
+        check(pipe != nullptr, "run compiled subgroup Vulkan harness: " + sub_name);
+        char line[4096] = {};
+        check(std::fgets(line, sizeof(line), pipe) != nullptr,
+              "read subgroup Vulkan kernel output: " + sub_name);
+        check(pclose(pipe) == 0, "subgroup Vulkan kernel harness exit 0: " + sub_name);
+
+        std::istringstream iss(line);
+        uint32_t got_total_count = 0;
+        iss >> got_total_count;
+        std::vector<uint32_t> got_offsets;
+        uint32_t v;
+        while (iss >> v) got_offsets.push_back(v);
+        std::sort(got_offsets.begin(), got_offsets.end());
+        check(got_total_count == expected_offsets.size(),
+              sub_name + " match count: got=" + std::to_string(got_total_count) +
+                  " exp=" + std::to_string(expected_offsets.size()));
+        check(got_offsets == expected_offsets, sub_name + " exact offset list match");
+
+        std::remove(cpp_path.c_str());
+        std::remove(bin_path.c_str());
+        std::remove(job_path.c_str());
+
+        // ---- Negative: an ineligible pattern never takes the early exit ----
+        // The flag still selects the subgroup dialect, so the `#extension` and the unused
+        // `warp_all` helper are emitted; what must disappear is the ballot-guarded skip itself.
+        const CompiledPattern pat_neg = compile_pattern_spec("*bee*", {false, sha256});
+        check(!pat_neg.can_early_exit_r75, sub_name + " *bee* is not Round-75 eligible");
+        const std::string vk_neg = generate_fused_kernel(GpuBackendKind::Vulkan, chunks, pat_neg, true);
+        check(!has_substr(vk_neg, "warp_all(!(passA || passB))") && !has_substr(vk_neg, "passA"),
+              sub_name + " ineligible pattern emits no subgroup early-exit call");
+        std::cout << "      [OK] " << sub_name << " (" << chunks << " chunk"
+                  << (chunks > 1 ? "s" : "") << ", subgroupAll, verified " << got_total_count
+                  << " hits across " << n_offsets << " offsets)\n";
+    }
+#else
+    std::cout << "      [skip] Vulkan subgroup early-exit check requires GPG_EARLY_EXIT_MODE=0\n";
+#endif
 }
 
 // 12. dlopen plugin hot-loading: a throwaway module is built, discovered via

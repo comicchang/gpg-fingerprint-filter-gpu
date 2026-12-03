@@ -53,5 +53,5 @@ All five GPU dialects are emitted from a single data-driven `KernelDialect` desc
 | **ROCm / HIP** (`hip`) | `libhiprtc` → HSACO | Shift/bitwise (`clang` emits `v_alignbit_b32` / `v_lop3_b32`) | `#pragma unroll` | `__all(...)` (128-aligned for wave32/64) |
 | **Apple Metal** (`metal`) | `newLibraryWithSource:` (MSL) | Metal `rotate(x, n)` + `constant` buffer broadcast | `#pragma clang loop unroll(full)` | `simd_all(...)` |
 | **OpenCL 1.2** (`opencl`) | `clBuildProgram` | OpenCL `rotate(x, n)` | `#pragma unroll` | Full 80 rounds (portable OpenCL 1.2) |
-| **Vulkan 1.1** (`vulkan`) | GLSL 4.50 → SPIR-V (`shaderc` / `glslangValidator`) | Pure 32-bit GLSL + `std430` + push constants | Loop unrolled | Full 80 rounds (zero subgroup ext needed) |
+| **Vulkan 1.1** (`vulkan`) | GLSL 4.50 → SPIR-V (`shaderc` / `glslangValidator`) | Pure 32-bit GLSL + `std430` + push constants | Loop unrolled | `subgroupAll(...)` when `BASIC+VOTE`; full 80 rounds fallback |
 | **Host CPU** (`cpu`) | Native C++17 (`std::thread`) | Shared `Sha1KeyPrecomp` + SWAR `matches_cpu()` | Compiler `-O3` | Early `h4` check per candidate |

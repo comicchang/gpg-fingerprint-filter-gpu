@@ -172,7 +172,8 @@ std::string generate_match_functions(GpuBackendKind backend, const CompiledPatte
 //     `u32 w[32]` SHA-256 padding, and a pure 32-bit overflow-guarded grid-stride loop
 //     (no GL_EXT_shader_explicit_arithmetic_types_int64 dependency)
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
-                                  const CompiledPattern &compiled);
+                                  const CompiledPattern &compiled,
+                                  bool vulkan_subgroup = false);
 
 // Backwards-compatible CUDA-only entry point.
 std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled);
