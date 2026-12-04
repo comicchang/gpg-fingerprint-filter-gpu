@@ -61,11 +61,12 @@ not to rely on `#pragma unroll`.
 
 - 16-bit `beef` variant: both the GLSL and Slang kernels found a match; the host CPU verifier
   accepted it.
-- Slang full-hash coverage: with a predicate that forces all five `h` values
-  (`(h0^h1^h2^h3^h4) != 0xFFFFFFFF`), the raw match count was **1,000,000 / 1,000,000 offsets**
-  for a 1M window. The grid-stride loop and `grid_stride` push constant cover the full range.
-- The manual-unroll variant is generated from the exact dumped GLSL by `manual_unroll.py`; only
-  the three loops are expanded, no semantic changes.
+- Grid coverage: `fullhash.sh` generates a temporary variant whose predicate accepts every
+  `h0..h4`, runs a 1M window with `GPG_VULKAN_DEBUG_COUNT`, and requires the raw match count to
+  equal `total_offsets`. This is a coverage check, not a hash oracle; the committed shader still
+  has the fixed DEADBEEF predicate.
+- The manual-unroll variant is generated from the exact pinned baseline by `manual_unroll.py`;
+  only the three loops are expanded, no semantic changes.
 
 ## Reproduce
 
@@ -73,13 +74,20 @@ not to rely on `#pragma unroll`.
 # 1. Build the experiment branch's Vulkan backend (shaderc -O + external SPIR-V hook).
 make -j4 BACKEND=vulkan VULKAN_SDK=/opt/homebrew
 
-# 2. Build the Slang SPIR-V, dump the GLSL, expand it, then run interleaved A/B.
+# 2. Build the Slang SPIR-V, use the pinned pre-unroll baseline, then run interleaved A/B.
 SLANGC=/path/to/slangc ./experiments/slang/ab/bench.sh
 ```
 
 `bench.sh` runs 2 interleaved pairs (glsl, manual, slang, slang, manual, glsl), 9 s each. It
-writes `results.tsv` and prints the `Done:` lines. A `PAIRS=1` smoke run measured
+writes `results.tsv` and fails on a missing `Done:` line. A `PAIRS=1` smoke run measured
 0.743 / 3.86 / 3.86 GH/s (glsl / manual / slang), same ~5.2× ratio.
+
+`baseline_ed25519.glsl` is the pre-unroll production dump pinned for reproducibility. Master now
+emits explicit rounds; `manual_unroll.py` would reject a fresh dump. To refresh the fixture
+deliberately, run `BASELINE=generate ./experiments/slang/ab/bench.sh` and inspect the diff.
+
+The committed Slang shader only supports `deadbeefdeadbeef`; the script rejects other
+`PATTERN` values instead of silently comparing different predicates.
 
 The unroll control is separate:
 
@@ -98,6 +106,9 @@ SPIR-V loop counts, and runs each variant through the external-SPIR-V hook.
 - The Slang kernel is a 1:1 port for this one pattern, not a production backend.
 - The experiment branch adds a 12-byte push constant (`grid_stride`), an external-SPIR-V hook
   (`GPG_VULKAN_SPIRV`), and a debug count (`GPG_VULKAN_DEBUG_COUNT`). None are merged.
+- This branch is based on the pre-unroll master. When merging master, combine the external-SPIR-V
+  branch with the subgroup generation/fallback path in `ensure_kernel_compiled`; do not replace
+  `vulkan_runner.cpp` wholesale. The pinned baseline keeps this A/B stable across that merge.
 - Other GLSL compilers/drivers may honor `#pragma unroll`; this result is specific to the current
   shaderc/glslang + MoltenVK path.
 

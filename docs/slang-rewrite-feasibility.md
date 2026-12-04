@@ -4,7 +4,8 @@
 `exp/slang-vulkan-ab`. There is **no production Slang backend**; the A/B kernel is a 1:1 port
 of the ed25519 Vulkan kernel. Probes and A/B sources live in
 [`experiments/slang/`](../experiments/slang/). The optimization work (Vulkan subgroup
-early-exit, CUDA 4-way study) lives on `exp/perf-optimizations`.
+early-exit, CUDA 4-way study) is merged to master at `bec017d`; this Slang branch is based on the
+prior master.
 
 ## Bottom line
 
@@ -59,7 +60,9 @@ result; the CUDA question still needs a GPU A/B.
 
 Full setup/results: [`experiments/slang/ab/README.md`](../experiments/slang/ab/README.md).
 The kernel is the ed25519 1-chunk fused SHA-1 search for `deadbeefdeadbeef`; the baseline is the
-production GLSL path compiled by shaderc with `shaderc_optimization_level_performance`.
+production GLSL path compiled by shaderc with `shaderc_optimization_level_performance`. The
+benchmark pins the pre-unroll GLSL fixture `experiments/slang/ab/baseline_ed25519.glsl` because
+master now emits explicit rounds; `manual_unroll.py` would reject a fresh dump.
 
 | Variant | Representative throughput | vs baseline |
 |---|---:|---:|
@@ -75,8 +78,9 @@ GLSL SPIR-V; Slang `[ForceUnroll]` produces **1 loop**, and the manually expande
 the same register-resident form. The control is decisive: removing the attribute yields 4 loops
 and ~0.75 GH/s; `-O0` still unrolls when the attribute is present. `[[unroll]]` +
 `GL_EXT_control_flow_attributes` also failed to unroll under glslc. Correctness: both kernels found
-a host-verified 16-bit `beef` match; the Slang full-hash variant covered 1,000,000/1,000,000
-offsets. Caveat: MoltenVK on M4 Pro only; native AMD/NVIDIA Vulkan and CUDA are not measured.
+a host-verified 16-bit `beef` match; `experiments/slang/ab/fullhash.sh` reproduces the
+1,000,000/1,000,000 grid coverage with a generated all-match variant. Caveat: MoltenVK on M4 Pro
+only; native AMD/NVIDIA Vulkan and CUDA are not measured.
 
 ## Dependency and build cost
 
@@ -118,9 +122,9 @@ that preserves the existing libgcrypt/RFC oracle tests.
 
 ## Relation to the optimization branch
 
-The Vulkan subgroup early-exit is **hand-written GLSL**, not Slang; it is on
-`exp/perf-optimizations` and measured +6.64% Ed25519 on MoltenVK (cv25519 +0.29% noise). The
-4-way ILP study is also there, not integrated. Neither branch changes the other.
+The Vulkan subgroup early-exit is **hand-written GLSL**, not Slang; it is merged to master at
+`bec017d` and measured +6.64% Ed25519 on MoltenVK (cv25519 +0.29% noise). The 4-way ILP study is
+still standalone, not integrated. Neither changes the other.
 
 ## Bottom line
 
