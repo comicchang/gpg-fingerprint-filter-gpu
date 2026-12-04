@@ -5,6 +5,12 @@ All notable changes to `gpg-fingerprint-filter-gpu` are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **Vulkan Explicit Round Unrolling**: The Vulkan dialect now emits constant-index SHA-1/SHA-256
+  rounds instead of relying on `#pragma unroll`, which glslang/shaderc ignores. MoltenVK:
+  `ed25519` 0.70–0.74 → 3.76–3.88 GH/s (~5.2×), `rsa2048` ~444 → 760 MH/s (~1.7×),
+  SHA-256 v6 1.18 GH/s / v5 566 MH/s. The subgroup early-exit (+6.64% before unrolling) is
+  neutral/slightly negative after unrolling on MoltenVK; native AMD/NVIDIA validation is still
+  pending. See [`docs/vulkan-explicit-unroll.md`](docs/vulkan-explicit-unroll.md).
 - **Modular Source & Docs Layout**: Reorganized root sources into `src/main.cpp`, `src/core/`, `src/backends/`, and `scripts/` (with Make objects isolated in `build/obj/`). Separated user reference guides (`docs/`) from benchmark and ablation records ([`bench/README.md`](bench/README.md)).
 - **Kernel & Pipeline Defaults**: Fixed Apple Metal `#pragma clang loop unroll(full)` codegen (`4.83×` Ed25519 speedup), calibrated Round-75 early-exit `auto` policy, set single-slot execution (`GPG_PIPELINE_SLOTS=1`) as default, and moved kernel/pipeline ablation switches (`GPG_CUDA_USE_LOP3`, `GPG_CUDA_USE_FUNNEL`, `GPG_UNROLL_EXTRA_CHUNKS`, `GPG_EARLY_EXIT_MODE`, `GPG_PIPELINE_SLOTS`) to zero-overhead compile-time macros.
 

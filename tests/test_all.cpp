@@ -1682,11 +1682,16 @@ void test_generated_vulkan_kernel_on_cpu() {
             if (chunks > 1) {
                 check(has_substr(vk, "ExtraChunkArgs extra[" + std::to_string(chunks - 1) + "];"),
                       tc.name + " declares the extra chunks inline in the std430 block");
-                check(has_substr(vk, "job.extra[" + std::to_string(chunks - 2) + "].wk[i]"),
-                      tc.name + " reads the final chunk straight from the SSBO");
+                const std::string last_extra = std::to_string(chunks - 2);
+                check(has_substr(vk, "job.extra[" + last_extra + "].wk[0]") &&
+                          has_substr(vk, "job.extra[" + last_extra + "].wk[79]"),
+                      tc.name + " reads the final chunk with constant unrolled indices");
+                check(!has_substr(vk, "EXPAND_W(wA, i)"),
+                      tc.name + " emits constant-index SHA-1 schedule rounds");
                 if (chunks > 2)
-                    check(has_substr(vk, "job.extra[ch].wk[i]"),
-                          tc.name + " walks the intermediate chunks in the SSBO");
+                    check(has_substr(vk, "job.extra[ch].wk[0]") &&
+                              has_substr(vk, "job.extra[ch].wk[79]"),
+                          tc.name + " walks the intermediate chunks with constant indices");
             }
         } else {
             check(has_substr(vk, "const u32 SHA256_IV0 = 0x6A09E667u"),
