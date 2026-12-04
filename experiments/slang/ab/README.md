@@ -106,9 +106,9 @@ SPIR-V loop counts, and runs each variant through the external-SPIR-V hook.
 - The Slang kernel is a 1:1 port for this one pattern, not a production backend.
 - The experiment branch adds a 12-byte push constant (`grid_stride`), an external-SPIR-V hook
   (`GPG_VULKAN_SPIRV`), and a debug count (`GPG_VULKAN_DEBUG_COUNT`). None are merged.
-- This branch is based on the pre-unroll master. When merging master, combine the external-SPIR-V
-  branch with the subgroup generation/fallback path in `ensure_kernel_compiled`; do not replace
-  `vulkan_runner.cpp` wholesale. The pinned baseline keeps this A/B stable across that merge.
+- This branch now includes master (`bec017d`); the external-SPIR-V hook was merged with the
+  subgroup generation/fallback in `ensure_kernel_compiled`. The pinned baseline keeps the A/B
+  stable even though master emits explicit rounds.
 - Other GLSL compilers/drivers may honor `#pragma unroll`; this result is specific to the current
   shaderc/glslang + MoltenVK path.
 

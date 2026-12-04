@@ -4,8 +4,8 @@
 `exp/slang-vulkan-ab`. There is **no production Slang backend**; the A/B kernel is a 1:1 port
 of the ed25519 Vulkan kernel. Probes and A/B sources live in
 [`experiments/slang/`](../experiments/slang/). The optimization work (Vulkan subgroup
-early-exit, CUDA 4-way study) is merged to master at `bec017d`; this Slang branch is based on the
-prior master.
+early-exit, CUDA 4-way study) is merged to master at `bec017d`; the Slang branch now includes that
+master, with the A/B baseline pinned to the pre-unroll generator.
 
 ## Bottom line
 
