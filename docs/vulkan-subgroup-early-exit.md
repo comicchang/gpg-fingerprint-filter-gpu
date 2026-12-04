@@ -78,9 +78,9 @@ with no early-exit block being injected for cv25519.
 6. Acceptance: ed25519 ≥ baseline on the same GPU; cv25519 within run-to-run noise; no hangs;
    SPIR-V compiles; a VOTE-less device falls back to the full 80 rounds.
 
-Suggested gates for merge: native AMD RDNA and one NVIDIA Vulkan GPU both show no regression on
-cv25519 and a positive ed25519 result outside variance; at least one device exercises the
-compile-failure fallback or the VOTE-less path.
+Engineering validation recommendation (not a user redline): native AMD RDNA and one NVIDIA
+Vulkan GPU both show no regression on cv25519 and a positive ed25519 result outside variance; at
+least one device exercises the compile-failure fallback or the VOTE-less path.
 
 ## Not included
 

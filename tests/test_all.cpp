@@ -1832,10 +1832,20 @@ void test_generated_vulkan_kernel_on_cpu() {
 
     const bool have_glslang = tool_available("glslangValidator");
     const bool have_spirv_dis = tool_available("spirv-dis");
-    if (!have_glslang)
+    const char *require_tools_env = std::getenv("GPG_REQUIRE_SHADER_TOOLS");
+    const bool require_tools = require_tools_env != nullptr && std::string(require_tools_env) != "0";
+    if (!have_glslang) {
+        if (require_tools) {
+            check(false, "glslangValidator is required by GPG_REQUIRE_SHADER_TOOLS");
+        }
         std::cout << "      [skip] glslangValidator not on PATH: SPIR-V compilation check skipped\n";
-    if (!have_spirv_dis)
+    }
+    if (!have_spirv_dis) {
+        if (require_tools) {
+            check(false, "spirv-dis is required by GPG_REQUIRE_SHADER_TOOLS");
+        }
         std::cout << "      [skip] spirv-dis not on PATH: dynamic-index check skipped\n";
+    }
 
     struct Case {
         std::string name;

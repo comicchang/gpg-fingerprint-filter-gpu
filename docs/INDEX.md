@@ -10,6 +10,9 @@ User and developer reference documentation lives in `docs/`. Hardware benchmark 
 - **[Architecture & Kernel Design](architecture.md)** — `src/core` + `src/backends` modular layout, fused kernel optimizations, `KernelDialect` matrix, and `dlopen` plugin ABI.
 
 ### Experiment Records & Project Governance
+- **[项目规格说明书（红宝书）](GOLDEN-RULES.md)** — 用户目标、方法/红线、节奏与已被取代的旧规格；`[H]` 溯源，开工/评审前先读。
+- **[疑难问题解决方法（升级锦囊）](TROUBLESHOOTING-PLAYBOOK.md)** — 跨 Agent 接手、性能争议、Slang/unroll 处置与已证伪方向。
+- **[其他常青约束与来源台账](SPEC-APPENDIX.md)** — 协作偏好、环境隔离、待裁决项与 Agent 覆盖记录。
 - **[Benchmark & Ablation Records (`bench/`)](../bench/README.md)** — Measured 22-algorithm T4 CUDA & M4 Pro Metal/OpenCL/CPU tables, V0→current ablations, and scaling model.
 - **[Vulkan Subgroup Early-Exit (experimental)](vulkan-subgroup-early-exit.md)** — Runtime `BASIC+VOTE` gating, MoltenVK A/B results, native-GPU test plan, and merge criteria.
 - **[Vulkan Explicit Round Unrolling](vulkan-explicit-unroll.md)** — Constant-index SHA-1/SHA-256 rounds; MoltenVK `ed25519` ~5.2×, RSA2048 ~1.7×, and the post-unroll subgroup A/B.

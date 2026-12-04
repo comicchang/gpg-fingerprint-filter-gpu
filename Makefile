@@ -278,7 +278,7 @@ TEST_BIN  := build/test_all
 TEST_SRCS := tests/test_all.cpp $(CORE_SRCS) src/backends/cpu_runner.cpp
 ALL_HDRS  := $(wildcard src/core/*.hpp src/backends/*.hpp)
 
-.PHONY: all clean test check backend info help hip-mock vulkan-mock ablation-mock plugins lianghao
+.PHONY: all clean test check redbook-check backend info help hip-mock vulkan-mock ablation-mock plugins lianghao
 .DEFAULT_GOAL := all
 
 all: $(TARGET) $(PLUGIN_TARGETS)
@@ -460,6 +460,9 @@ ablation-mock:
 		-o $(ABLATION_MOCK_BIN) $(GCRYPT_LIBS) $(DL_LIBS)
 	CXX="$(CXX)" ./$(ABLATION_MOCK_BIN) >/dev/null
 	@echo "ablation-mock: compiled and passed test_all with non-default compile-time ablation macros"
+
+redbook-check:
+	./scripts/check-redbook.sh
 
 check: test hip-mock vulkan-mock ablation-mock
 

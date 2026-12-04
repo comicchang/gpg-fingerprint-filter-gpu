@@ -33,7 +33,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgcrypt20-dev ocl-icd-opencl-dev libvulkan-dev glslang-tools
+          sudo apt-get install -y libgcrypt20-dev ocl-icd-opencl-dev libvulkan-dev glslang-tools spirv-tools
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
@@ -100,4 +100,8 @@ jobs:
 
       - name: Test (POSIX)
         if: runner.os != 'Windows'
+        env:
+          # Linux installs both glslang-tools and spirv-tools above; make a missing
+          # tool a hard failure instead of a silent skip of the SPIR-V checks.
+          GPG_REQUIRE_SHADER_TOOLS: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: ctest --test-dir build -C Release --output-on-failure
