@@ -13,7 +13,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
-BIN="$ROOT/gpg-fingerprint-filter-gpu"
+BIN="${BIN:-$ROOT/gpg-fingerprint-filter-gpu}"
 OUT="${1:-/tmp/gpg-slang-ab}"
 SLANGC="${SLANGC:-slangc}"
 GLSLC="${GLSLC:-glslc}"
