@@ -14,6 +14,7 @@ The decision document is [`docs/slang-rewrite-feasibility.md`](../../docs/slang-
 | `inline_ptx_probe.slang` | Verifies `lop3.b32` + `__funnelshift_l` survive Slang's CUDA target |
 | `compile_probe.sh` | Compiles both probes to CUDA source, SPIR-V assembly, and Metal source |
 | `ab/` | Runnable ed25519 Vulkan A/B: Slang vs production GLSL vs manually expanded GLSL |
+| `ab/controls.sh` | `[ForceUnroll]` / `-O0` / via-GLSL controls; proves the 5.2× is the unroll |
 
 ## What the probes showed (Slang v2026.23.1)
 
@@ -31,7 +32,9 @@ The decision document is [`docs/slang-rewrite-feasibility.md`](../../docs/slang-
 
 `ab/` contains the runnable ed25519 comparison on MoltenVK (M4 Pro): production GLSL 0.698 GH/s,
 manually expanded GLSL 3.62 GH/s, Slang `[ForceUnroll]` 3.65 GH/s. The 5.2× is the unroll effect,
-not a Slang-specific algorithm win. See [`ab/README.md`](ab/README.md).
+not a Slang-specific algorithm win. `ab/controls.sh` removes `[ForceUnroll]` and drops Slang to
+~0.75 GH/s; `-O0` still reaches ~3.8 GH/s when the attribute is present. See
+[`ab/README.md`](ab/README.md).
 
 ## Run
 

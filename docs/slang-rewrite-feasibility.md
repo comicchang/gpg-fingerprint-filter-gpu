@@ -66,13 +66,17 @@ production GLSL path compiled by shaderc with `shaderc_optimization_level_perfor
 | Production GLSL (`#pragma unroll`) | ~0.70–0.74 GH/s | 1.00× |
 | Same GLSL, manually expanded rounds | ~3.6–3.9 GH/s | ~5.2× |
 | Slang `[ForceUnroll]` | ~3.6–3.9 GH/s | ~5.2× |
+| Slang, no `[ForceUnroll]` (O3) | ~0.75 GH/s | ~1.0× |
+| Slang `[ForceUnroll]`, `-O0` | ~3.8 GH/s | ~5.2× |
+| Slang via GLSL (`-emit-spirv-via-glsl`) | ~3.8 GH/s | ~5.2× |
 
 Root cause: shaderc `-O` leaves **33 `OpLoopMerge`** and dynamic `wA[(i)&15]` indexing in the
 GLSL SPIR-V; Slang `[ForceUnroll]` produces **1 loop**, and the manually expanded GLSL produces
-the same register-resident form. `[[unroll]]` + `GL_EXT_control_flow_attributes` also failed to
-unroll under glslc. Correctness: both kernels found a host-verified 16-bit `beef` match; the
-Slang full-hash variant covered 1,000,000/1,000,000 offsets. Caveat: MoltenVK on M4 Pro only;
-native AMD/NVIDIA Vulkan and CUDA are not measured.
+the same register-resident form. The control is decisive: removing the attribute yields 4 loops
+and ~0.75 GH/s; `-O0` still unrolls when the attribute is present. `[[unroll]]` +
+`GL_EXT_control_flow_attributes` also failed to unroll under glslc. Correctness: both kernels found
+a host-verified 16-bit `beef` match; the Slang full-hash variant covered 1,000,000/1,000,000
+offsets. Caveat: MoltenVK on M4 Pro only; native AMD/NVIDIA Vulkan and CUDA are not measured.
 
 ## Dependency and build cost
 

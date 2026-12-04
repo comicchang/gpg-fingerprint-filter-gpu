@@ -20,6 +20,23 @@ unrolled GLSL are within **~1%**. The 5.2× is not a Slang-specific performance 
 the difference between a shader whose 80 rounds are actually unrolled and one whose dynamic loops
 survive into SPIR-V.
 
+## Controls: `[ForceUnroll]` is the switch
+
+Same binary, same 5 s runs, `controls.sh` (2026-12-04). Removing the three `[ForceUnroll]` lines
+from the Slang source drops it back to the production GLSL band; `-O0` does not rescue it.
+
+| Variant | SPIR-V | `OpLoopMerge` | GH/s |
+|---|---:|---:|---:|
+| Slang, `-O3`, `[ForceUnroll]` | 64,112 B | 1 | 3.87 |
+| Slang, `-O3`, no `[ForceUnroll]` | 32,756 B | 4 | **0.749** |
+| Slang, `-O0`, `[ForceUnroll]` | 47,852 B | 1 | 3.82 |
+| Slang, `-O0`, no `[ForceUnroll]` | 27,628 B | 4 | **0.586** |
+| Slang, `-emit-spirv-via-glsl`, `[ForceUnroll]` | 68,016 B | 1 | 3.80 |
+
+The O3 with/without-attribute SPIR-V is **not** identical (64,112 vs 32,756 bytes; 1 vs 4
+loops). The attribute is decisive; direct SPIR-V is not (via-GLSL also unrolls and reaches
+3.80 GH/s). Single runs have ~5–10% clock drift; the 5× gap is far outside that.
+
 ## Root cause
 
 The production GLSL uses `#pragma unroll` before the 14-, 19- and 20-round loops. glslang/shaderc
@@ -63,6 +80,15 @@ SLANGC=/path/to/slangc ./experiments/slang/ab/bench.sh
 `bench.sh` runs 2 interleaved pairs (glsl, manual, slang, slang, manual, glsl), 9 s each. It
 writes `results.tsv` and prints the `Done:` lines. A `PAIRS=1` smoke run measured
 0.743 / 3.86 / 3.86 GH/s (glsl / manual / slang), same ~5.2× ratio.
+
+The unroll control is separate:
+
+```bash
+SLANGC=/path/to/slangc RUN=1 ./experiments/slang/ab/controls.sh
+```
+
+It compiles with/without `[ForceUnroll]` at `-O3` and `-O0`, compiles via GLSL, compares the
+SPIR-V loop counts, and runs each variant through the external-SPIR-V hook.
 
 ## Caveats
 
