@@ -59,8 +59,8 @@ not to rely on `#pragma unroll`.
 
 ## Correctness checks
 
-- 16-bit `beef` variant: both the GLSL and Slang kernels found a match; the host CPU verifier
-  accepted it.
+- The original 16-bit `beef` run used a temporary predicate that is **not committed**; it is not
+  reproducible from this branch as-is. Treat it as historical evidence, not a rerunnable test.
 - Grid coverage: `fullhash.sh` generates a temporary variant whose predicate accepts every
   `h0..h4`, runs a 1M window with `GPG_VULKAN_DEBUG_COUNT`, and requires the raw match count to
   equal `total_offsets`. This is a coverage check, not a hash oracle; the committed shader still

@@ -77,10 +77,11 @@ Root cause: shaderc `-O` leaves **33 `OpLoopMerge`** and dynamic `wA[(i)&15]` in
 GLSL SPIR-V; Slang `[ForceUnroll]` produces **1 loop**, and the manually expanded GLSL produces
 the same register-resident form. The control is decisive: removing the attribute yields 4 loops
 and ~0.75 GH/s; `-O0` still unrolls when the attribute is present. `[[unroll]]` +
-`GL_EXT_control_flow_attributes` also failed to unroll under glslc. Correctness: both kernels found
-a host-verified 16-bit `beef` match; `experiments/slang/ab/fullhash.sh` reproduces the
-1,000,000/1,000,000 grid coverage with a generated all-match variant. Caveat: MoltenVK on M4 Pro
-only; native AMD/NVIDIA Vulkan and CUDA are not measured.
+`GL_EXT_control_flow_attributes` also failed to unroll under glslc. Correctness: the original
+16-bit `beef` match used a temporary predicate not committed to this branch; it is historical, not
+rerunnable. `experiments/slang/ab/fullhash.sh` reproduces the 1,000,000/1,000,000 grid coverage
+with a generated all-match variant. Caveat: MoltenVK on M4 Pro only; native AMD/NVIDIA Vulkan and
+CUDA are not measured.
 
 ## Dependency and build cost
 
