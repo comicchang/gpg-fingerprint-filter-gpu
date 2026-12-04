@@ -13,6 +13,7 @@ User and developer reference documentation lives in `docs/`. Hardware benchmark 
 - **[Benchmark & Ablation Records (`bench/`)](../bench/README.md)** — Measured 22-algorithm T4 CUDA & M4 Pro Metal/OpenCL/CPU tables, V0→current ablations, and scaling model.
 - **[Vulkan Subgroup Early-Exit (experimental)](vulkan-subgroup-early-exit.md)** — Runtime `BASIC+VOTE` gating, MoltenVK A/B results, native-GPU test plan, and merge criteria.
 - **[Vulkan Explicit Round Unrolling](vulkan-explicit-unroll.md)** — Constant-index SHA-1/SHA-256 rounds; MoltenVK `ed25519` ~5.2×, RSA2048 ~1.7×, and the post-unroll subgroup A/B.
+- **[GPU 搜索优化与 2026-12 PQC 评估](research-2026-12-gpu-search-pqc.md)** — 学术界/工业界优化清单、RSA/ECC 新闻核实、OpenPGP PQC 适配优先级。
 - **[CUDA 4-way ILP Ablation](cuda-4way-ilp-ablation.md)** — Standalone 4-lane kernel register/PTX/occupancy study; not integrated.
 - [CHANGELOG.md](../CHANGELOG.md) · [CONTRIBUTING.md](../CONTRIBUTING.md) · [SECURITY.md](../SECURITY.md) · [LICENSE](../LICENSE) · [NOTICE](../NOTICE)
 
