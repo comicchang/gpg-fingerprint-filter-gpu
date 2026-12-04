@@ -15,12 +15,14 @@ All notable changes to `gpg-fingerprint-filter-gpu` are documented in this file.
 - **Kernel & Pipeline Defaults**: Fixed Apple Metal `#pragma clang loop unroll(full)` codegen (`4.83×` Ed25519 speedup), calibrated Round-75 early-exit `auto` policy, set single-slot execution (`GPG_PIPELINE_SLOTS=1`) as default, and moved kernel/pipeline ablation switches (`GPG_CUDA_USE_LOP3`, `GPG_CUDA_USE_FUNNEL`, `GPG_UNROLL_EXTRA_CHUNKS`, `GPG_EARLY_EXIT_MODE`, `GPG_PIPELINE_SLOTS`) to zero-overhead compile-time macros.
 
 ### Added
-- **Experimental Vulkan Subgroup Early-Exit**: The Vulkan dialect can now use
-  `GL_KHR_shader_subgroup_vote`'s `subgroupAll` for the Round-75 `h4` gate when the device
-  reports `BASIC+VOTE` subgroup operations. Runtime query + compile-failure fallback keep the
-  portable full-80-round kernel for other devices. MoltenVK/M4 Pro A/B: `ed25519` +6.64%,
-  `cv25519` +0.29% (noise, early exit disabled), `rsa2048` +1.31% (≈1σ). Native AMD/NVIDIA
-  validation is still pending; see [`docs/vulkan-subgroup-early-exit.md`](docs/vulkan-subgroup-early-exit.md).
+- **Experimental Vulkan Subgroup Early-Exit (default off)**: The Vulkan dialect can use
+  `GL_KHR_shader_subgroup_vote`'s `subgroupAll` for the Round-75 `h4` gate when
+  `GPG_VULKAN_SUBGROUP=1` and the device reports `BASIC+VOTE`. Runtime query +
+  compile-failure fallback keep the portable full-80-round kernel for other devices. The
+  default is off because the post-unroll MoltenVK A/B is neutral; native AMD/NVIDIA validation
+  is still pending. Pre-unroll MoltenVK A/B: `ed25519` +6.64%, `cv25519` +0.29% (noise),
+  `rsa2048` +1.31% (≈1σ); see
+  [`docs/vulkan-subgroup-early-exit.md`](docs/vulkan-subgroup-early-exit.md).
 - **Multi-Backend Plugin Architecture**: Thin host binary (`libgcrypt` + `pthread` + `dl`) with built-in multi-threaded `cpu` fallback and hot-loadable GPU plugins (`cuda`, `hip`, `metal`, `opencl`, `vulkan`).
 - **Cross-Platform Build & CI**: `src/core/platform_compat.hpp`, `CMakeLists.txt` (Linux, macOS, Windows MSYS2/MSVC), header-less `-Werror` HIP/Vulkan mocks (`make check`), fast PR CI, and release cross-platform/GHCR workflows.
 - **OpenPGP v5 & v6 Support**: RFC 9580 v6 (`ed25519-v6`, `x25519-v6`) and LibrePGP v5 (`ed448`, `cv448`) 64-hex SHA-256 search with `--primary-key` subkey binding.

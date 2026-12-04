@@ -542,7 +542,10 @@ static int run_search(const Config &conf) {
                                  : backend_kind == GpuBackendKind::OpenCl
                                        ? "OFF (no ballot)"
                                        : backend_kind == GpuBackendKind::Vulkan
-                                             ? "ON (subgroup if available)"
+                                             ? (std::getenv("GPG_VULKAN_SUBGROUP") &&
+                                                        std::atoi(std::getenv("GPG_VULKAN_SUBGROUP")) != 0
+                                                    ? "ON (subgroup opt-in)"
+                                                    : "OFF (subgroup opt-in)")
                                              : "ON";
     printf("Pattern   : %zu clause%s | Round-75 Early-Exit: %s | Distinct vars: %s\n",
            compiled.clauses.size(),

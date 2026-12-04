@@ -66,6 +66,7 @@ GPG_VULKAN_SUBGROUP=0 ./gpg-fingerprint-filter-gpu --backend vulkan \
 - MoltenVK only; native AMD/NVIDIA and CUDA are not measured.
 - Source/SPIR-V size grows: ed25519 ~177 KB, RSA2048 ~443 KB, SHA-256 ~101 KB. Compile time
   was acceptable locally but should be checked on CI and native drivers.
-- The subgroup early-exit remains in the branch; its post-unroll gain is unproven on MoltenVK.
-  Do not claim the old +6.64% on top of this change.
-- This is an experimental branch; not merged or pushed.
+- The subgroup early-exit remains in the branch, but is **default-off** (`GPG_VULKAN_SUBGROUP=1`
+  to opt in); its post-unroll gain is unproven on MoltenVK. Do not claim the old +6.64% on top
+  of this change.
+- This is an experimental branch, pushed as `origin/exp/vulkan-unroll`; not merged to master.

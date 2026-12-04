@@ -1,8 +1,8 @@
 # Vulkan Subgroup Early-Exit (Experimental)
 
-**Status:** experimental branch `exp/vulkan-subgroup-early-exit`. Do not merge until native
-AMD/NVIDIA Vulkan hardware has been measured. This is an optimization of the existing
-hand-written GLSL emitter — it is **not** the Slang rewrite.
+**Status:** experimental and **default-off** until native AMD/NVIDIA Vulkan hardware has been
+measured. Enable it explicitly with `GPG_VULKAN_SUBGROUP=1`. This is an optimization of the
+existing hand-written GLSL emitter — it is **not** the Slang rewrite.
 
 ## Why
 
@@ -17,7 +17,8 @@ skip rounds 76–79 for a whole subgroup.
 ## Implementation
 
 - `generate_fused_kernel(..., bool vulkan_subgroup = false)` grows an opt-in fourth argument;
-  only the Vulkan runner passes it after querying `VkPhysicalDeviceSubgroupProperties`.
+  the Vulkan runner enables it only when `GPG_VULKAN_SUBGROUP=1` **and** the device reports
+  `BASIC|VOTE` in `VkPhysicalDeviceSubgroupProperties`. Unset/0 keeps the full 80 rounds.
 - The Vulkan prologue emits `#extension GL_KHR_shader_subgroup_vote : require` and
   `bool warp_all(bool cond) { return subgroupAll(cond); }` only when enabled.
 - The Vulkan loop rounds `loop_end` up to a multiple of 64 (32 lanes × 2 ILP) and masks tail
@@ -26,9 +27,10 @@ skip rounds 76–79 for a whole subgroup.
   increment in the body; a bare `continue` would otherwise loop forever.
 - Runtime query requires `BASIC|VOTE`; if the shader fails to compile anyway, the runner falls
   back to the portable full-80-round kernel instead of failing the backend.
-- `GPG_VULKAN_SUBGROUP=0|1` is an ablation override for A/B runs. `--dump-kernel` honors it.
-- The startup summary now reports effective early-exit status: Vulkan says
-  `ON (subgroup if available)`, OpenCL says `OFF (no ballot)`.
+- `GPG_VULKAN_SUBGROUP=0|1` is the explicit opt-in/ablation switch; default is off.
+  `--dump-kernel` honors it.
+- The startup summary now reports the effective policy: Vulkan says
+  `OFF (subgroup opt-in)` unless the env switch is set, OpenCL says `OFF (no ballot)`.
 - Tests: `vk_ed25519_subgroup_r75` compiles the subgroup GLSL to SPIR-V, executes it through the
   CPU shim with a one-lane `subgroupAll` model, and checks a `*bee*` negative case.
   `tests/mock/vulkan/vulkan.h` gained the minimal subgroup query stubs.

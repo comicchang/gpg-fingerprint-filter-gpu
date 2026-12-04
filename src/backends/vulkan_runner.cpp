@@ -399,10 +399,12 @@ VulkanDeviceRunner::VulkanDeviceRunner(int device_ordinal, u32 time_offset,
         physical_ = ref.physical;
         queue_family_ = ref.queue_family;
 
-        // Round-75 early exit needs a subgroup-wide all(). Query the Vulkan 1.1 core
-        // subgroup properties; MoltenVK/NVIDIA/AMD/Intel desktop drivers expose BASIC.
-        // GPG_VULKAN_SUBGROUP=0/1 is an ablation override for A/B measurements.
-        {
+        // Round-75 early exit needs a subgroup-wide all(). This path is opt-in until native
+        // AMD/NVIDIA hardware has been measured: unset or GPG_VULKAN_SUBGROUP=0 keeps the
+        // portable full-80-round kernel. On MoltenVK the post-unroll gain is neutral, and the
+        // old pre-unroll +6.64% is not additive.
+        const char *sg = std::getenv("GPG_VULKAN_SUBGROUP");
+        if (sg && std::atoi(sg) != 0) {
             VkPhysicalDeviceSubgroupProperties subgroup_props{};
             subgroup_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
             VkPhysicalDeviceProperties2 props2 =
@@ -414,8 +416,6 @@ VulkanDeviceRunner::VulkanDeviceRunner(int device_ordinal, u32 time_offset,
             subgroup_supported_ =
                 subgroup_props.subgroupSize > 0 &&
                 (subgroup_props.supportedOperations & need) == need;
-            if (const char *sg = std::getenv("GPG_VULKAN_SUBGROUP"))
-                subgroup_supported_ = std::atoi(sg) != 0;
         }
 
         info_.ordinal = device_ordinal;

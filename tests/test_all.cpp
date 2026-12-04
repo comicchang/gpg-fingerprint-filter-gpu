@@ -1598,6 +1598,35 @@ bool tool_available(const char *name) {
     return std::system(cmd.c_str()) == 0;
 }
 
+// Returns true when a Function/Private array is indexed by a non-constant value. The unrolled
+// SHA-1/SHA-256 round schedules must keep every state/schedule access constant-indexed; the
+// SHA-256 block-copy loop is the one intentional dynamic access and is allowed by variable name.
+bool has_dynamic_function_access(const std::string &spv_path,
+                                 const std::string &allowed_var) {
+    const std::string asm_path = spv_path + ".asm";
+    const std::string cmd = "spirv-dis " + spv_path + " -o " + asm_path + " >/dev/null 2>&1";
+    if (std::system(cmd.c_str()) != 0) {
+        std::remove(asm_path.c_str());
+        return true;
+    }
+    std::ifstream in(asm_path);
+    std::string line;
+    bool bad = false;
+    while (std::getline(in, line)) {
+        if (line.find("OpAccessChain %_ptr_Function") == std::string::npos)
+            continue;
+        if (line.find("%int_") != std::string::npos ||
+            line.find("%uint_") != std::string::npos)
+            continue;
+        if (!allowed_var.empty() && line.find(allowed_var) != std::string::npos)
+            continue;
+        bad = true;
+        break;
+    }
+    std::remove(asm_path.c_str());
+    return bad;
+}
+
 // 11. Vulkan GLSL 4.50 dialect: structural checks, optional glslangValidator SPIR-V compilation,
 // and execution of the EXACT generated shader through the CPU shim against libgcrypt truth.
 void test_generated_vulkan_kernel_on_cpu() {
@@ -1611,8 +1640,11 @@ void test_generated_vulkan_kernel_on_cpu() {
     check(gpu_backend_from_name("VK") == GpuBackendKind::Vulkan, "backend aliases are case-insensitive");
 
     const bool have_glslang = tool_available("glslangValidator");
+    const bool have_spirv_dis = tool_available("spirv-dis");
     if (!have_glslang)
         std::cout << "      [skip] glslangValidator not on PATH: SPIR-V compilation check skipped\n";
+    if (!have_spirv_dis)
+        std::cout << "      [skip] spirv-dis not on PATH: dynamic-index check skipped\n";
 
     struct Case {
         std::string name;
@@ -1686,7 +1718,9 @@ void test_generated_vulkan_kernel_on_cpu() {
                 check(has_substr(vk, "job.extra[" + last_extra + "].wk[0]") &&
                           has_substr(vk, "job.extra[" + last_extra + "].wk[79]"),
                       tc.name + " reads the final chunk with constant unrolled indices");
-                check(!has_substr(vk, "EXPAND_W(wA, i)"),
+                check(!has_substr(vk, "EXPAND_W(wA, i)") &&
+                          !has_substr(vk, "wA[i]") && !has_substr(vk, "wB[i]") &&
+                          !has_substr(vk, "for (int i = 0; i < 80; i++)"),
                       tc.name + " emits constant-index SHA-1 schedule rounds");
                 if (chunks > 2)
                     check(has_substr(vk, "job.extra[ch].wk[0]") &&
@@ -1703,6 +1737,10 @@ void test_generated_vulkan_kernel_on_cpu() {
                   tc.name + " uses GLSL array constructors and inout parameters");
             check(has_substr(vk, "const u32 SHA256_K[64] = u32[64]("),
                   tc.name + " initializes K[] as a GLSL const array");
+            check(!has_substr(vk, "for (int i = 0; i < 64; i++)") &&
+                      !has_substr(vk, "for (int t = 0; t < 64; t++)") &&
+                      !has_substr(vk, "SHA256_K[t]"),
+                  tc.name + " emits constant-index SHA-256 schedule rounds");
         }
 
         // ---- glslangValidator: compile the EXACT shader to SPIR-V ----
@@ -1721,6 +1759,13 @@ void test_generated_vulkan_kernel_on_cpu() {
             uint32_t magic = 0;
             spv.read(reinterpret_cast<char *>(&magic), sizeof(magic));
             check(spv.good() && magic == 0x07230203u, tc.name + " produced a SPIR-V module");
+            if (have_spirv_dis) {
+                // SHA-256's block-copy loop is intentional; its round schedule must stay
+                // constant-indexed. SHA-1 has no allowed dynamic Function access at all.
+                const std::string allowed = sha256 ? "%w_0" : "";
+                check(!has_dynamic_function_access(spv_path, allowed),
+                      tc.name + " has no dynamic function-array indexing in the unrolled rounds");
+            }
             std::remove(src_path.c_str());
             std::remove(spv_path.c_str());
         }
