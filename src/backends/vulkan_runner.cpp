@@ -42,12 +42,15 @@
 
 namespace {
 
-// Push constants: 8 bytes, layout-identical to PushConstants in the generated GLSL.
+// Push constants: 12 bytes. The generated GLSL uses only base_time/total_offsets (the first
+// 8 bytes); the Slang A/B kernel also reads grid_stride, because Slang has no gl_NumWorkGroups
+// equivalent. A 12-byte push range is valid for both modules.
 struct PushConstants {
     u32 base_time;
     u32 total_offsets;
+    u32 grid_stride;
 };
-static_assert(sizeof(PushConstants) == 8, "Vulkan push constants must stay 8 bytes");
+static_assert(sizeof(PushConstants) == 12, "Vulkan push constants must stay 12 bytes");
 
 void vk_check(const char *what, VkResult result) {
     if (result != VK_SUCCESS)
@@ -238,9 +241,14 @@ std::vector<uint32_t> compile_with_shaderc(const std::string &source, std::strin
         return {};
     }
     shaderc_compile_options_t options = shaderc_compile_options_initialize();
-    if (options)
+    if (options) {
         shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan,
                                                 shaderc_env_version_vulkan_1_1);
+        // Keep the A/B honest: default shaderc optimization is level_zero, which leaves the
+        // rotl/lop3 helpers as function calls and defeats #pragma unroll in the GLSL path.
+        shaderc_compile_options_set_optimization_level(options,
+                                                       shaderc_optimization_level_performance);
+    }
     shaderc_compilation_result_t result =
         shaderc_compile_into_spv(compiler, source.data(), source.size(), shaderc_compute_shader,
                                  "gpg_filter.comp", "main", options);
@@ -650,16 +658,44 @@ void VulkanDeviceRunner::cleanup() noexcept {
     }
 }
 
+std::vector<uint32_t> load_external_spirv(const char *path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        throw std::runtime_error(std::string("cannot open external SPIR-V: ") + path);
+    file.seekg(0, std::ios::end);
+    const std::streamoff bytes = file.tellg();
+    if (bytes <= 0 || (bytes % 4) != 0)
+        throw std::runtime_error(std::string("external SPIR-V size is not a multiple of 4: ") + path);
+    file.seekg(0, std::ios::beg);
+    std::vector<uint32_t> spirv(static_cast<size_t>(bytes) / sizeof(uint32_t));
+    file.read(reinterpret_cast<char *>(spirv.data()), bytes);
+    if (!file)
+        throw std::runtime_error(std::string("failed to read external SPIR-V: ") + path);
+    if (spirv.empty() || spirv[0] != 0x07230203u)
+        throw std::runtime_error(std::string("external SPIR-V has a bad magic word: ") + path);
+    return spirv;
+}
+
 void VulkanDeviceRunner::ensure_kernel_compiled(u32 n_chunk) {
     if (kernel_cache_.find(n_chunk) != kernel_cache_.end())
         return;
 
-    const std::string source = generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_);
-    std::string log;
-    const std::vector<uint32_t> spirv = compile_glsl_to_spirv(source, log);
-    if (spirv.empty())
-        throw std::runtime_error("Vulkan GLSL -> SPIR-V compilation failed on '" + info_.name +
-                                 "':\n" + log);
+    std::vector<uint32_t> spirv;
+    const char *external_spirv = std::getenv("GPG_VULKAN_SPIRV");
+    if (external_spirv && *external_spirv) {
+        if (n_chunk != 1 || pattern_.sha256)
+            throw std::runtime_error("GPG_VULKAN_SPIRV is only wired for the single-chunk SHA-1 A/B");
+        spirv = load_external_spirv(external_spirv);
+        std::fprintf(stderr, "[vulkan] external SPIR-V %s (%zu bytes) for %s\n", external_spirv,
+                     spirv.size() * sizeof(uint32_t), info_.name.c_str());
+    } else {
+        const std::string source = generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_);
+        std::string log;
+        spirv = compile_glsl_to_spirv(source, log);
+        if (spirv.empty())
+            throw std::runtime_error("Vulkan GLSL -> SPIR-V compilation failed on '" + info_.name +
+                                     "':\n" + log);
+    }
 
     CompiledKernel kernel;
     VkShaderModuleCreateInfo module_ci =
@@ -735,7 +771,7 @@ void VulkanDeviceRunner::submit_async(int slot, GPGKey &&key, u32 base_time) {
     vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout_, 0, 1,
                             &s.desc, 0, nullptr);
-    const PushConstants pc{base_time, job.total_offsets};
+    const PushConstants pc{base_time, job.total_offsets, grid_blocks_ * thread_per_block_};
     vkCmdPushConstants(s.cmd, pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     vkCmdDispatch(s.cmd, grid_blocks_, 1, 1);
     vk_check("vkEndCommandBuffer", vkEndCommandBuffer(s.cmd));
@@ -762,6 +798,9 @@ std::optional<VulkanDeviceRunner::CollectedBatch> VulkanDeviceRunner::collect_sl
 
     GpuMatchBuffer matches;
     std::memcpy(&matches, s.out_map, sizeof(matches));
+    if (std::getenv("GPG_VULKAN_DEBUG_COUNT"))
+        std::fprintf(stderr, "[vulkan] raw match count=%u offsets=%u\n", matches.count,
+                     s.total_offsets);
 
     CollectedBatch batch{std::move(*s.key), {}, s.total_offsets};
     batch.matched_timestamps = collect_matched_timestamps(matches, s.base_time, s.total_offsets);

@@ -1,17 +1,18 @@
 # Slang Rewrite: Feasibility and Performance Assessment
 
-**Status:** study/prototype on branch `exp/slang-rewrite`. There is **no functional Slang rewrite
-or backend** in this branch. The probes live in [`experiments/slang/`](../experiments/slang/).
-The optimization work (Vulkan subgroup early-exit, CUDA 4-way study) lives on
-`exp/perf-optimizations`.
+**Status:** study/prototype on `exp/slang-rewrite`; the runnable local A/B is on
+`exp/slang-vulkan-ab`. There is **no production Slang backend**; the A/B kernel is a 1:1 port
+of the ed25519 Vulkan kernel. Probes and A/B sources live in
+[`experiments/slang/`](../experiments/slang/). The optimization work (Vulkan subgroup
+early-exit, CUDA 4-way study) lives on `exp/perf-optimizations`.
 
 ## Bottom line
 
 | Question | Answer |
 |---|---|
 | Can Slang merge CUDA/ROCm/future backends? | **Partially.** CUDA + Vulkan + Metal + CPU + D3D12/WebGPU can share one source. Slang has **no HIP/ROCm and no OpenCL target**; AMD would have to use Vulkan. |
-| Will Slang be faster than the hand-written kernels? | **No evidence of a win.** It can match the hand-written code structurally if target intrinsics + `[ForceUnroll]` are used; the CUDA kernel is already at 88–93% of the T4 INT32 issue ceiling. At best parity, with a ±5% codegen risk. |
-| Is it worse than hand-written? | **Not by construction**, but unmeasured on a GPU. Portable wave intrinsics are a real regression risk (14 `__ballot_sync` in the probe); target-specific intrinsics avoid them. |
+| Will Slang be faster than the hand-written kernels? | **On local MoltenVK Vulkan: yes, 5.2×** — because Slang honors `[ForceUnroll]` and the current GLSL path does not. A manually expanded GLSL port matches Slang (3.62 vs 3.65 GH/s), so the win is unrolling, not a faster algorithm. CUDA is not benchmarked; the hand-written CUDA kernel is already at 88–93% of the T4 INT32 issue ceiling. |
+| Is it worse than hand-written? | **No.** With target-specific intrinsics it matches; portable wave intrinsics are a real regression (14 `__ballot_sync` in the probe). |
 
 ## Current tool baseline
 
@@ -51,9 +52,27 @@ Probes: [`sha1_probe.slang`](../experiments/slang/sha1_probe.slang),
 | Same kernel with `__target_switch` → `__all_sync`/`simd_all`/`OpGroupNonUniformAll` + `[ForceUnroll]` | CUDA **0 ballots, 1 `__all_sync`**, fully unrolled (1,008 lines); SPIR-V 1 `OpGroupNonUniformAll`; Metal 1 `simd_all`; compile ~242 ms |
 | Inline PTX probe | `asm("lop3.b32 ... 0xca/0x96/0xe8")` and `__funnelshift_l` survive in generated CUDA |
 
-So Slang can express the hand-written CUDA hot path. The remaining performance question is
-whether ptxas/LLPC/Apple's compiler schedules the Slang-generated source as well as the current
-hand-written source; that is **not measurable without a GPU** and needs an interleaved A/B.
+So Slang can express the hand-written CUDA hot path. The local Vulkan A/B now has a measured
+result; the CUDA question still needs a GPU A/B.
+
+## Local Vulkan A/B (2026-12-04)
+
+Full setup/results: [`experiments/slang/ab/README.md`](../experiments/slang/ab/README.md).
+The kernel is the ed25519 1-chunk fused SHA-1 search for `deadbeefdeadbeef`; the baseline is the
+production GLSL path compiled by shaderc with `shaderc_optimization_level_performance`.
+
+| Variant | Representative throughput | vs baseline |
+|---|---:|---:|
+| Production GLSL (`#pragma unroll`) | ~0.70–0.74 GH/s | 1.00× |
+| Same GLSL, manually expanded rounds | ~3.6–3.9 GH/s | ~5.2× |
+| Slang `[ForceUnroll]` | ~3.6–3.9 GH/s | ~5.2× |
+
+Root cause: shaderc `-O` leaves **33 `OpLoopMerge`** and dynamic `wA[(i)&15]` indexing in the
+GLSL SPIR-V; Slang `[ForceUnroll]` produces **1 loop**, and the manually expanded GLSL produces
+the same register-resident form. `[[unroll]]` + `GL_EXT_control_flow_attributes` also failed to
+unroll under glslc. Correctness: both kernels found a host-verified 16-bit `beef` match; the
+Slang full-hash variant covered 1,000,000/1,000,000 offsets. Caveat: MoltenVK on M4 Pro only;
+native AMD/NVIDIA Vulkan and CUDA are not measured.
 
 ## Dependency and build cost
 
@@ -102,7 +121,8 @@ The Vulkan subgroup early-exit is **hand-written GLSL**, not Slang; it is on
 ## Bottom line
 
 Slang is a credible path to **one source for CUDA/Vulkan/Metal/CPU/D3D12/WebGPU**, but not to
-**merging ROCm/OpenCL** and not to a **free performance gain**. The current CUDA kernel is too
-close to the hardware ceiling for a language swap to matter; the value is maintainability and
-future target coverage. Keep this branch as the feasibility/prototype record until a real GPU
-A/B says otherwise.
+**merging ROCm/OpenCL**. On MoltenVK it is 5.2× faster than the current GLSL path, but that win is
+available by manually expanding the GLSL rounds (3.62 vs 3.65 GH/s); the advantage is **unroll**,
+not a better algorithm. The actionable fix is to make the Vulkan generator emit explicit
+unrolled rounds. The current CUDA kernel is too close to the hardware ceiling for a language swap
+to matter; Slang's durable value is maintainability and future target coverage, not a free speedup.

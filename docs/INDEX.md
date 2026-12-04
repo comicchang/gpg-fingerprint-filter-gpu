@@ -12,6 +12,7 @@ User and developer reference documentation lives in `docs/`. Hardware benchmark 
 ### Experiment Records & Project Governance
 - **[Benchmark & Ablation Records (`bench/`)](../bench/README.md)** — Measured 22-algorithm T4 CUDA & M4 Pro Metal/OpenCL/CPU tables, V0→current ablations, and scaling model.
 - **[Slang Rewrite Feasibility](slang-rewrite-feasibility.md)** — Target matrix, codegen probes, dependency cost, and the GPU A/B gate; study/prototype only.
+- **[Slang Vulkan A/B (`experiments/slang/ab/`)](../experiments/slang/ab/README.md)** — Local MoltenVK comparison: production GLSL vs manually expanded GLSL vs Slang; unroll is the 5.2× factor.
 - [CHANGELOG.md](../CHANGELOG.md) · [CONTRIBUTING.md](../CONTRIBUTING.md) · [SECURITY.md](../SECURITY.md) · [LICENSE](../LICENSE) · [NOTICE](../NOTICE)
 
 ### Visual Assets (`docs/assets/`)
