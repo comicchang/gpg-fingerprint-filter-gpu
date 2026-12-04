@@ -39,7 +39,7 @@ struct ClDeviceRef {
 };
 
 // Buffer 1 layout, must match struct MatchBuffer in the generated OpenCL source.
-static_assert(sizeof(Sha256SearchJob) == 4 + 2 * 16 * 4,
+static_assert(sizeof(Sha256SearchJob) == 4 + kMaxSha256Blocks * 16 * 4,
               "Sha256SearchJob must stay layout-identical to OpenCL KernelJobArgs");
 
 const char *cl_error_name(cl_int err) {

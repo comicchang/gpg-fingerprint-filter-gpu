@@ -6,7 +6,7 @@
 #
 # The baseline is pinned because master now emits explicit rounds; dumping the current
 # kernel would make manual_unroll.py fail and would compare Slang against an already-unrolled
-# production shader. Use BASELINE=generate only to refresh the fixture deliberately.
+# production shader. BASELINE=generate only works on the pre-unroll generator.
 #
 # Requirements: a built tool with the Vulkan backend, slangc, glslc, timeout.
 set -euo pipefail
@@ -51,6 +51,7 @@ else
     cp "$BASELINE" "$OUT/ed25519.glsl"
 fi
 python3 "$HERE/manual_unroll.py" "$OUT/ed25519.glsl" "$OUT/ed25519_manual.glsl"
+"$GLSLC" -O -fshader-stage=compute "$OUT/ed25519.glsl" -o "$OUT/ed25519_baseline.spv"
 "$GLSLC" -O -fshader-stage=compute "$OUT/ed25519_manual.glsl" -o "$OUT/ed25519_manual.spv"
 
 RESULTS="$OUT/results.tsv"
@@ -84,12 +85,12 @@ run() {
 }
 
 for _ in $(seq 1 "$PAIRS"); do
-    run glsl ""
+    run glsl "$OUT/ed25519_baseline.spv"
     run manual "$OUT/ed25519_manual.spv"
     run slang "$OUT/ed25519.spv"
     run slang "$OUT/ed25519.spv"
     run manual "$OUT/ed25519_manual.spv"
-    run glsl ""
+    run glsl "$OUT/ed25519_baseline.spv"
 done
 
 echo

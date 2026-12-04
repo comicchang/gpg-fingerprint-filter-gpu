@@ -370,6 +370,7 @@ private:
     VkCommandPool cmd_pool_ = VK_NULL_HANDLE;
     std::map<u32, CompiledKernel> kernel_cache_;
     PipelineSlot slots_[NUM_SLOTS];
+    bool subgroup_supported_ = false;
     bool cleanup_done_ = false;
 
     void cleanup() noexcept;
@@ -405,6 +406,25 @@ VulkanDeviceRunner::VulkanDeviceRunner(int device_ordinal, u32 time_offset,
         const VulkanDeviceRef &ref = refs[static_cast<size_t>(device_ordinal)];
         physical_ = ref.physical;
         queue_family_ = ref.queue_family;
+
+        // Round-75 early exit needs a subgroup-wide all(). This path is opt-in until native
+        // AMD/NVIDIA hardware has been measured: unset or GPG_VULKAN_SUBGROUP=0 keeps the
+        // portable full-80-round kernel. On MoltenVK the post-unroll gain is neutral, and the
+        // old pre-unroll +6.64% is not additive.
+        const char *sg = std::getenv("GPG_VULKAN_SUBGROUP");
+        if (sg && std::atoi(sg) != 0) {
+            VkPhysicalDeviceSubgroupProperties subgroup_props{};
+            subgroup_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+            VkPhysicalDeviceProperties2 props2 =
+                vk_struct<VkPhysicalDeviceProperties2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
+            props2.pNext = &subgroup_props;
+            vkGetPhysicalDeviceProperties2(physical_, &props2);
+            // `subgroupAll` is a VOTE operation, not just BASIC; require both bits.
+            const VkFlags need = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT;
+            subgroup_supported_ =
+                subgroup_props.subgroupSize > 0 &&
+                (subgroup_props.supportedOperations & need) == need;
+        }
 
         info_.ordinal = device_ordinal;
         info_.backend = "vulkan";
@@ -680,7 +700,7 @@ void VulkanDeviceRunner::ensure_kernel_compiled(u32 n_chunk) {
     if (kernel_cache_.find(n_chunk) != kernel_cache_.end())
         return;
 
-    std::vector<uint32_t> spirv;
+std::vector<uint32_t> spirv;
     const char *external_spirv = std::getenv("GPG_VULKAN_SPIRV");
     if (external_spirv && *external_spirv) {
         if (n_chunk != 1 || pattern_.sha256)
@@ -689,9 +709,20 @@ void VulkanDeviceRunner::ensure_kernel_compiled(u32 n_chunk) {
         std::fprintf(stderr, "[vulkan] external SPIR-V %s (%zu bytes) for %s\n", external_spirv,
                      spirv.size() * sizeof(uint32_t), info_.name.c_str());
     } else {
-        const std::string source = generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_);
+        std::string source =
+            generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, subgroup_supported_);
         std::string log;
         spirv = compile_glsl_to_spirv(source, log);
+        if (spirv.empty() && subgroup_supported_) {
+            // A driver may advertise BASIC subgroup ops but still reject the ballot extension.
+            // Fall back to the portable full-80-round kernel instead of failing the whole backend.
+            std::fprintf(stderr, "[vulkan] subgroup early-exit compile failed; falling back: %s\n",
+                         log.c_str());
+            subgroup_supported_ = false;
+            source = generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, false);
+            log.clear();
+            spirv = compile_glsl_to_spirv(source, log);
+        }
         if (spirv.empty())
             throw std::runtime_error("Vulkan GLSL -> SPIR-V compilation failed on '" + info_.name +
                                      "':\n" + log);

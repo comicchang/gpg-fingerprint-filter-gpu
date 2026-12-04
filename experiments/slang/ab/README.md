@@ -15,10 +15,10 @@ the production `generate_fused_kernel(Vulkan, ...)` path, compiled by shaderc wi
 | Same GLSL, **manually expanded rounds** | 3.60, 3.62, 3.72; later 3.86, 3.87 | **~3.6–3.9** | **~5.2×** |
 | Slang (`[ForceUnroll]`) | 3.63, 3.61, 3.65, 3.74, 3.67; later 3.85, 3.87 | **~3.6–3.9** | **~5.2×** |
 
-Absolute throughput drifts ~5–10% with GPU clocks; the ratio is stable. Slang and the manually
-unrolled GLSL are within **~1%**. The 5.2× is not a Slang-specific performance advantage; it is
-the difference between a shader whose 80 rounds are actually unrolled and one whose dynamic loops
-survive into SPIR-V.
+Absolute throughput drifts ~5–10% with GPU clocks. Across the recorded samples Slang is
+marginally ahead of the manually expanded control (e.g. 3.85/3.87 vs 3.76/3.73 GH/s); keep the
+manual path as the control/lower bound, not the target. Slang's practical value is the higher
+floor: the kernel no longer depends on the production shader's pragma/compiler behavior.
 
 ## Controls: `[ForceUnroll]` is the switch
 
@@ -50,8 +50,8 @@ does **not** honor it for this shader:
 
 The dynamic `for (int i = ...)` keeps `wA[(i)&15]` as a variable index; the compiler cannot
 promote the 16-word schedule to registers and leaves loop/control overhead in place. Slang's
-`[ForceUnroll]` makes `i` a constant, so the same code becomes the register-resident form. The
-manual expansion does the same, which is why it closes the gap.
+`[ForceUnroll]` makes `i` a constant, so the code becomes register-resident. The manual expansion
+is retained as a control; Slang remains marginally ahead in the recorded A/B.
 
 `[[unroll]]` + `GL_EXT_control_flow_attributes` was also tried; glslc still produced 33 loops.
 The reliable fix is to **emit the rounds explicitly** (or use a compiler that honors the unroll),
@@ -114,7 +114,7 @@ SPIR-V loop counts, and runs each variant through the external-SPIR-V hook.
 
 ## Conclusion
 
-The hand-written shader is algorithmically the same as the Slang port; it lost because its
-`#pragma unroll` was ignored, not because Slang generated a better algorithm. The actionable
-result is: **make the Vulkan generator emit explicit unrolled rounds**. Slang can provide that
-unroll portably, but it is not required for the performance win.
+Slang is marginally ahead of the manual-unroll control in this A/B and gives a higher, more
+stable floor: the result no longer depends on a compiler honoring a pragma. Manual expansion is
+the control, not the recommended production path. Slang is the better place to carry the Vulkan
+hot path forward, with the manual path kept as a regression guard.

@@ -837,22 +837,21 @@ Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet) {
     // Accepted preimages are `tag || 4-octet length || public key packet body`:
     //   RFC 9580 v6 : 47 bytes (0x9B + 42), one SHA-256 block after padding.
     //   LibrePGP v5 : 78/81 bytes for Ed448/X448 (0x9A + 73/76), two blocks after padding.
-    // A message of n bytes needs n + 1 (0x80) + 8 (bit length) <= n_blocks * 64 bytes, so
-    // anything in 10..119 bytes fits the two-block job; shorter messages cannot even hold
-    // the version + creation-time fields the timestamp patch relies on.
+    // Future PQC subkeys are larger; 48 blocks covers the ML-DSA-87 case (~42 blocks).
+    // A message of n bytes needs n + 1 (0x80) + 8 (bit length) <= n_blocks * 64 bytes.
     static constexpr size_t kMinPreimage = 10;
-    static constexpr size_t kMaxPreimage = 2 * 64 - 9; // 119
+    static constexpr size_t kMaxPreimage = kMaxSha256Blocks * 64 - 9; // 3063
     if (packet.size() < kMinPreimage || packet.size() > kMaxPreimage)
         throw std::runtime_error(
             "SHA-256 fingerprint preimage must be " + std::to_string(kMinPreimage) + ".." +
             std::to_string(kMaxPreimage) +
-            " bytes (RFC 9580 v6: 47, LibrePGP v5 Ed448/X448: 78/81), got " +
+            " bytes (RFC 9580 v6: 47, LibrePGP v5 Ed448/X448: 78/81, PQC up to 3063), got " +
             std::to_string(packet.size()));
 
     const size_t n = packet.size();
-    const uint32_t n_blocks = (n + 9 <= 64) ? 1u : 2u;
+    const uint32_t n_blocks = static_cast<uint32_t>((n + 9 + 63) / 64);
 
-    std::array<uint8_t, 128> msg{};
+    std::array<uint8_t, kMaxSha256Blocks * 64> msg{};
     std::copy(packet.begin(), packet.end(), msg.begin());
 
     // Zero only the 4-octet creation-time field at preimage offsets 6..9 (both v5 and v6 put
@@ -913,7 +912,7 @@ struct KernelDialect {
     bool vulkan;
     bool has_u64;           // 64-bit grid-stride counters (Vulkan is pure 32-bit)
     bool ballot;            // warp/SIMD-group-wide all() for the Round-75 early exit
-    bool flat_sha256_words; // SSBO lays the padded blocks out as a flat u32 w[32]
+    bool flat_sha256_words; // SSBO lays the padded blocks out as a flat u32 w[768]
     bool inline_last_extra; // GLSL addresses the final extra chunk through the SSBO directly
     bool cuda_ptx;          // inline PTX LOP3 / funnel shifts (CUDA dialect only)
 
@@ -1345,9 +1344,10 @@ std::string load_pattern_file(const std::string &path) {
 // benefit from 2-way ILP here), and tests/test_all.cpp executes every dialect against
 // libgcrypt ground truth. OpenCL kernels receive the job through a `__global const` pointer
 // (safer across quirky OpenCL drivers than `__constant`, whose size limit is not guaranteed);
-// Vulkan receives it through an std430 storage buffer with a flat `u32 w[32]` layout.
+// Vulkan receives it through an std430 storage buffer with a flat `u32 w[768]` layout.
 static std::string generate_sha256_fused_kernel(const KernelDialect &d,
-                                                const CompiledPattern &compiled) {
+                                                const CompiledPattern &compiled,
+                                                uint32_t n_chunk) {
     const bool metal = d.metal;
     const bool opencl = d.opencl;
     const bool vulkan = d.vulkan;
@@ -1382,8 +1382,8 @@ struct MatchBuffer {
 
 // Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
 struct KernelJobArgs {
-    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
-    u32 w[2][16];   // big-endian words of each padded 64-byte message block
+    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
+    u32 w[48][16];   // big-endian words of up to 48 padded 64-byte message blocks
 };
 
 // Host-side DispatchParams: base_time + window size (buffer 1).
@@ -1444,8 +1444,8 @@ struct MatchBuffer {
 
 // Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
 struct KernelJobArgs {
-    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
-    u32 w[2][16];   // big-endian words of each padded 64-byte message block
+    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
+    u32 w[48][16];   // big-endian words of up to 48 padded 64-byte message blocks
 };
 
 static inline u32 rotr32(u32 x, u32 n) {
@@ -1495,11 +1495,11 @@ const u32 SHA256_IV5 = 0x9B05688Cu;
 const u32 SHA256_IV6 = 0x1F83D9ABu;
 const u32 SHA256_IV7 = 0x5BE0CD19u;
 
-// std430 SSBO layout. Must stay layout-identical to Sha256SearchJob: `w[2][16]` is flattened so
-// the shader needs no nested-array indexing (block 0 = w[0..15], block 1 = w[16..31]).
+// std430 SSBO layout. Must stay layout-identical to Sha256SearchJob: `w[48][16]` is flattened
+// so the shader needs no nested-array indexing (block b = w[b*16 .. b*16+15]).
 struct KernelJobArgs {
-    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
-    u32 w[32];      // big-endian words of each padded 64-byte message block
+    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
+    u32 w[768];     // big-endian words of up to 48 padded 64-byte message blocks
 };
 
 // 8-byte push constant: base_time + window size.
@@ -1568,8 +1568,8 @@ struct MatchBuffer {
 
 // Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
 struct KernelJobArgs {
-    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
-    u32 w[2][16];   // big-endian words of each padded 64-byte message block
+    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
+    u32 w[48][16];   // big-endian words of up to 48 padded 64-byte message blocks
 };
 
 __device__ __forceinline__ u32 sha256_ch(u32 x, u32 y, u32 z) {
@@ -1637,6 +1637,34 @@ __device__ __forceinline__ u32 sha256_small_sigma1(u32 x) {
     u32 a = st[0], b = st[1], c = st[2], d = st[3];
     u32 e = st[4], f = st[5], g = st[6], h = st[7];
 
+    )K";
+    if (vulkan) {
+        for (int i = 0; i < 16; ++i) {
+            ss << "    {\n"
+               << "        const u32 t1 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + "
+                  "SHA256_K["
+               << i << "] + w[" << i << "];\n"
+               << "        const u32 t2 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+               << "        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;\n"
+               << "    }\n";
+        }
+        for (int i = 16; i < 64; ++i) {
+            const int j0 = i & 15, j2 = (i - 2) & 15, j7 = (i - 7) & 15, j15 = (i - 15) & 15;
+            ss << "    {\n"
+               << "        const u32 wi = w[" << j0 << "] + sha256_small_sigma1(w[" << j2
+               << "]) +\n"
+               << "                       w[" << j7 << "] + sha256_small_sigma0(w[" << j15
+               << "]);\n"
+               << "        w[" << j0 << "] = wi;\n"
+               << "        const u32 t1 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + "
+                  "SHA256_K["
+               << i << "] + wi;\n"
+               << "        const u32 t2 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+               << "        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;\n"
+               << "    }\n";
+        }
+    } else {
+        ss << R"K(
     #pragma unroll
     for (int i = 0; i < 16; i++) {
         const u32 t1 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + SHA256_K[i] + w[i];
@@ -1652,6 +1680,9 @@ __device__ __forceinline__ u32 sha256_small_sigma1(u32 x) {
         const u32 t2 = sha256_big_sigma0(a) + sha256_maj(a, b, c);
         h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
     }
+)K";
+    }
+    ss << R"K(
 
     st[0] += a; st[1] += b; st[2] += c; st[3] += d;
     st[4] += e; st[5] += f; st[6] += g; st[7] += h;
@@ -1765,6 +1796,19 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
             sha256_compress(st, w);
         }
 
+        )GLSL";
+        if (n_chunk > 2) {
+            ss << R"GLSL(
+        // Blocks 2..n_blocks (future PQC subkeys): only this copy loop is dynamic; the
+        // 64-round schedule inside sha256_compress stays constant-indexed.
+        for (u32 b = 2u; b < job.n_blocks; ++b) {
+            #pragma unroll
+            for (int i = 0; i < 16; i++) w[i] = job.w[b * 16u + i];
+            sha256_compress(st, w);
+        }
+)GLSL";
+        }
+        ss << R"GLSL(
         // No digest is written: compare the final 8 words directly in registers.
         if (check_full(st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7])) {
             record_match(off);
@@ -1806,7 +1850,21 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
     ss << "            for (int i = 0; i < 16; i++) w[i] = " << d.job("w[1][i]") << ";\n";
     ss << R"K(            sha256_compress(st, w);
         }
-
+)K";
+    if (n_chunk > 2) {
+        ss << R"K(
+        // Blocks 2..n_blocks (future PQC subkeys): only this copy loop is dynamic; the
+        // 64-round schedule inside sha256_compress stays constant-indexed.
+)K";
+        ss << "        for (u32 b = 2u; b < " << d.job("n_blocks") << "; ++b) {\n";
+        ss << R"K(            #pragma unroll
+)K";
+        ss << "            for (int i = 0; i < 16; i++) w[i] = " << d.job("w[b][i]") << ";\n";
+        ss << R"K(            sha256_compress(st, w);
+        }
+)K";
+    }
+    ss << R"K(
         // No digest is written: compare the final 8 words directly in registers.
         if (check_full(st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7])) {
             record_match(out, off);
@@ -1832,13 +1890,13 @@ static std::string rewrite_metal_unroll(std::string source) {
 }
 
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
-                                  const CompiledPattern &compiled) {
+                                  const CompiledPattern &compiled, bool vulkan_subgroup) {
     if (compiled.sha256) {
-        // The SHA-256 kernel compresses `job.n_blocks` (1 or 2) blocks at run time, so the
-        // emitted source is identical for n_chunk 1 and 2: either value is a safe cache key.
-        if (n_chunk < 1 || n_chunk > 2)
-            throw std::runtime_error("SHA-256 (v6/v5) patterns require n_chunk 1 or 2");
-        std::string source = generate_sha256_fused_kernel(dialect_of(backend), compiled);
+        // The SHA-256 kernel compresses `job.n_blocks` (1..48) blocks at run time, so the
+        // emitted source is identical for every n_chunk: any valid value is a safe cache key.
+        if (n_chunk < 1 || n_chunk > kMaxSha256Blocks)
+            throw std::runtime_error("SHA-256 (v6/v5/PQC) patterns require n_chunk 1..48");
+        std::string source = generate_sha256_fused_kernel(dialect_of(backend), compiled, n_chunk);
         return backend == GpuBackendKind::Metal ? rewrite_metal_unroll(std::move(source))
                                                : std::move(source);
     }
@@ -1846,11 +1904,15 @@ std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
     if (n_chunk < 1 || n_chunk > 11)
         throw std::runtime_error("invalid n_chunk for fused kernel generation");
 
-    const KernelDialect &d = dialect_of(backend);
+    KernelDialect d = dialect_of(backend);
     const bool metal = d.metal;
     const bool opencl = d.opencl;
     const bool hip = d.hip;
     const bool vulkan = d.vulkan;
+    // Vulkan only has a subgroup ballot when the device advertises BASIC subgroup ops and the
+    // caller explicitly enables it; otherwise keep the portable full-80-round kernel.
+    if (vulkan && vulkan_subgroup)
+        d.ballot = true;
     // 64-bit literal suffix: MSL has no `unsigned long long` (`ulong` is the 64-bit type);
     // OpenCL C has no `unsigned long long` either (only `long`/`ulong`); GLSL has no 64-bit
     // arithmetic at all, hence the pure 32-bit loop.
@@ -2038,7 +2100,10 @@ struct KernelJobArgs {
     } else if (vulkan) {
         ss << R"GLSL(
 #version 450
-
+)GLSL";
+        if (vulkan_subgroup)
+            ss << "#extension GL_KHR_shader_subgroup_vote : require\n";
+        ss << R"GLSL(
 #define u32 uint
 
 layout(local_size_x_id = 0) in;
@@ -2100,6 +2165,9 @@ u32 lop3_maj(u32 b, u32 c, u32 d) {
     return (b & c) | (b & d) | (c & d);
 }
 )GLSL";
+        if (vulkan_subgroup)
+            ss << "\n// Subgroup-wide convergence primitive used by the Round-75 Early-Exit.\n"
+                  "bool warp_all(bool cond) { return subgroupAll(cond); }\n";
     } else {
         ss << R"CUDA(
 typedef unsigned int u32;
@@ -2259,8 +2327,11 @@ void record_match(u32 offset) {
     }
 }
 
-// No Round-75 early exit: GLSL pruning would need a subgroup-ballot extension, and the spec
-// keeps this dialect free of any GLSL extension dependency (pure 32-bit integer math).
+)GLSL";
+        ss << (vulkan_subgroup
+                   ? "// Round-75 early exit uses GL_KHR_shader_subgroup_vote's subgroupAll.\n"
+                   : "// No Round-75 early exit: extension-free, full 80 rounds.\n");
+        ss << R"GLSL(
 void main() {
     const u32 base_time = params.base_time;
     const u32 total_offsets = params.total_offsets;
@@ -2297,14 +2368,73 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         return d.vulkan ? std::string("record_match(") + off + ")"
                         : std::string("record_match(out, ") + off + ")";
     };
+    // Explicit round emission for Vulkan. shaderc/glslang ignores `#pragma unroll` here, so
+    // keeping the dynamic `i` loop leaves wA[(i)&15] in thread-local memory (~5x slower on
+    // MoltenVK). Emit constant indices instead; the other dialects keep their pragma loop.
+    auto emit_vulkan_expand_rounds = [&](int start, int end, const char *macro, const char *k,
+                                         int indent, bool last) {
+        if (!vulkan)
+            return false;
+        const std::string pad(static_cast<size_t>(indent), ' ');
+        for (int i = start; i < end; ++i) {
+            std::string wa, wb;
+            if (last) {
+                wa = wb = last_wk_prefix + std::to_string(i) + "]";
+            } else {
+                wa = "EXPAND_W(wA, " + std::to_string(i) + ")";
+                wb = "EXPAND_W(wB, " + std::to_string(i) + ")";
+            }
+            ss << pad << macro << "(" << wa << " + " << k << ", " << wb << " + " << k
+               << ");\n";
+        }
+        return true;
+    };
+    auto emit_vulkan_wk_rounds = [&](int start, int end, int indent) {
+        if (!vulkan)
+            return false;
+        const std::string pad(static_cast<size_t>(indent), ' ');
+        for (int i = start; i < end; ++i) {
+            const std::string wk = wk2_15(std::to_string(i).c_str());
+            ss << pad << "RND0_2(" << wk << ", " << wk << ");\n";
+        }
+        return true;
+    };
+    auto emit_vulkan_extra_rounds = [&](int start, int end, const char *macro, int indent) {
+        if (!vulkan)
+            return false;
+        const std::string pad(static_cast<size_t>(indent), ' ');
+        for (int i = start; i < end; ++i) {
+            const std::string wk = d.job("extra[ch].wk[" + std::to_string(i) + "]");
+            ss << pad << macro << "(" << wk << ", " << wk << ");\n";
+        }
+        return true;
+    };
     // Emit the Round-75 candidate gate: a warp ballot or a per-thread branch. The latter does not
     // require uniform warp trip counts and is the ablation alternative to the ballot path.
     auto emit_early_exit_skip = [&](int indent) {
         const std::string pad(static_cast<size_t>(indent), ' ');
 #if GPG_EARLY_EXIT_MODE == 3
-        ss << pad << "if (!(passA || passB)) continue;\n";
+        if (vulkan) {
+            ss << pad << "if (!(passA || passB)) {\n"
+               << pad << "    if (offA > 0xFFFFFFFFu - step) break;\n"
+               << pad << "    offA += step;\n"
+               << pad << "    continue;\n"
+               << pad << "}\n";
+        } else {
+            ss << pad << "if (!(passA || passB)) continue;\n";
+        }
 #else
-        ss << pad << "if (warp_all(!(passA || passB))) continue;\n";
+        if (vulkan) {
+            // Vulkan keeps the increment in the loop body, so `continue` must advance offA here;
+            // otherwise the subgroup loops forever on the skip path.
+            ss << pad << "if (warp_all(!(passA || passB))) {\n"
+               << pad << "    if (offA > 0xFFFFFFFFu - step) break;\n"
+               << pad << "    offA += step;\n"
+               << pad << "    continue;\n"
+               << pad << "}\n";
+        } else {
+            ss << pad << "if (warp_all(!(passA || passB))) continue;\n";
+        }
 #endif
     };
 
@@ -2332,9 +2462,14 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         ss << R"GLSL(
     u32 offA = tid * 2u;
     const u32 step = stride * 2u;
-    for (; offA < total_offsets; ) {
+    // Round up to a multiple of 64 (32 lanes * 2 ILP) so every subgroup stays converged at the
+    // tail. Lanes past total_offsets compute a garbage candidate, but hasA/hasB mask all records.
+    const u32 loop_end = (total_offsets > 0xFFFFFFC0u)
+                             ? total_offsets
+                             : ((total_offsets + 63u) & ~63u);
+    for (; offA < loop_end; ) {
         const u32 offB = offA + 1u;
-        const bool hasA = true;
+        const bool hasA = (offA < total_offsets);
         const bool hasB = (offB < total_offsets);
         const u32 tA = base_time - offA;
         const u32 tB = hasB ? (base_time - offB) : tA;
@@ -2371,12 +2506,15 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         // Round 1
         RND0_2(tA + SHA1_K0, tB + SHA1_K0);
         // Rounds 2..15 (shared pre-added constants)
-        #pragma unroll
-        for (int i = 0; i < 14; i++) {
-            u32 wk = )K" << wk2_15("i") << R"K(;
-            RND0_2(wk, wk);
-        }
-
+)K";
+    if (!emit_vulkan_wk_rounds(0, 14, 8)) {
+        ss << "        #pragma unroll\n"
+           << "        for (int i = 0; i < 14; i++) {\n"
+           << "            u32 wk = " << wk2_15("i") << ";\n"
+           << "            RND0_2(wk, wk);\n"
+           << "        }\n";
+    }
+    ss << R"K(
         // Rounds 16..24 (GF(2) sparse delta)
 )K";
     ss << "        RND0_2(" << wbase(0) << ", " << wbase(0) << ");\n"
@@ -2431,28 +2569,29 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
        << " ^ r4B; RND1_2(wA[7]  + SHA1_K1, wB[7]  + SHA1_K1);\n";
     ss << "        wA[8]  = " << wbase(24) << ";       wB[8]  = " << wbase(24)
        << ";       RND2_2(wA[8]  + SHA1_K2, wB[8]  + SHA1_K2);\n";
-    ss << R"K(
-        // Rounds 41..59
-        #pragma unroll
-        for (int i = 41; i < 60; i++) {
-            u32 wiA = EXPAND_W(wA, i);
-            u32 wiB = EXPAND_W(wB, i);
-            RND2_2(wiA + SHA1_K2, wiB + SHA1_K2);
-        }
-)K";
+    ss << "\n        // Rounds 41..59\n";
+    if (!emit_vulkan_expand_rounds(41, 60, "RND2_2", "SHA1_K2", 8, false)) {
+        ss << "        #pragma unroll\n"
+           << "        for (int i = 41; i < 60; i++) {\n"
+           << "            u32 wiA = EXPAND_W(wA, i);\n"
+           << "            u32 wiB = EXPAND_W(wB, i);\n"
+           << "            RND2_2(wiA + SHA1_K2, wiB + SHA1_K2);\n"
+           << "        }\n";
+    }
 
     if (n_extra == 0) {
         // Single-chunk algorithm (Ed25519!): apply Round-75 Early-Exit directly inside Chunk 0!
         if (compiled.can_early_exit_r75 && d.ballot) {
+            ss << "        // Rounds 60..75 (after Round 75, e_80 = rotl32(a_76, 30) is already finalized!)\n";
+            if (!emit_vulkan_expand_rounds(60, 76, "RND1_2", "SHA1_K3", 8, false)) {
+                ss << "        #pragma unroll\n"
+                   << "        for (int i = 60; i < 76; i++) {\n"
+                   << "            u32 wiA = EXPAND_W(wA, i);\n"
+                   << "            u32 wiB = EXPAND_W(wB, i);\n"
+                   << "            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);\n"
+                   << "        }\n";
+            }
             ss << R"CUDA(
-        // Rounds 60..75 (after Round 75, e_80 = rotl32(a_76, 30) is already finalized!)
-        #pragma unroll
-        for (int i = 60; i < 76; i++) {
-            u32 wiA = EXPAND_W(wA, i);
-            u32 wiB = EXPAND_W(wB, i);
-            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);
-        }
-
         // Round-75 Early-Exit: h4 is known 4 rounds early!
         const u32 h4A_early = rotl32(aA, 30) + SHA1_IV4;
         const u32 h4B_early = rotl32(aB, 30) + SHA1_IV4;
@@ -2460,15 +2599,15 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         const bool passB = hasB && check_h4(h4B_early);
 )CUDA";
             emit_early_exit_skip(8);
-            ss << R"CUDA(
-        // Only lanes with an h4 candidate finish Rounds 76..79!
-        #pragma unroll
-        for (int i = 76; i < 80; i++) {
-            u32 wiA = EXPAND_W(wA, i);
-            u32 wiB = EXPAND_W(wB, i);
-            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);
-        }
-)CUDA";
+            ss << "        // Only lanes with an h4 candidate finish Rounds 76..79!\n";
+            if (!emit_vulkan_expand_rounds(76, 80, "RND1_2", "SHA1_K3", 8, false)) {
+                ss << "        #pragma unroll\n"
+                   << "        for (int i = 76; i < 80; i++) {\n"
+                   << "            u32 wiA = EXPAND_W(wA, i);\n"
+                   << "            u32 wiB = EXPAND_W(wB, i);\n"
+                   << "            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);\n"
+                   << "        }\n";
+            }
             ss << "        if (passA && check_full(aA + SHA1_IV0, bA + SHA1_IV1, cA + SHA1_IV2, "
                   "dA + SHA1_IV3, h4A_early))\n            "
                << match_call("offA") << ";\n"
@@ -2476,14 +2615,15 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
                   "dB + SHA1_IV3, h4B_early))\n            "
                << match_call("offB") << ";\n";
         } else {
-            ss << R"CUDA(
-        #pragma unroll
-        for (int i = 60; i < 80; i++) {
-            u32 wiA = EXPAND_W(wA, i);
-            u32 wiB = EXPAND_W(wB, i);
-            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);
-        }
-)CUDA";
+            ss << "        // Rounds 60..79 (no early exit)\n";
+            if (!emit_vulkan_expand_rounds(60, 80, "RND1_2", "SHA1_K3", 8, false)) {
+                ss << "        #pragma unroll\n"
+                   << "        for (int i = 60; i < 80; i++) {\n"
+                   << "            u32 wiA = EXPAND_W(wA, i);\n"
+                   << "            u32 wiB = EXPAND_W(wB, i);\n"
+                   << "            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);\n"
+                   << "        }\n";
+            }
             ss << "        if (hasA && check_full(aA + SHA1_IV0, bA + SHA1_IV1, cA + SHA1_IV2, "
                   "dA + SHA1_IV3, eA + SHA1_IV4))\n            "
                << match_call("offA") << ";\n"
@@ -2493,14 +2633,16 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         }
     } else {
         // Multi-chunk algorithm (Cv25519, NISTP256/384/521, RSA2048/3072/4096)
-        ss << R"CUDA(
-        #pragma unroll
-        for (int i = 60; i < 80; i++) {
-            u32 wiA = EXPAND_W(wA, i);
-            u32 wiB = EXPAND_W(wB, i);
-            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);
+        ss << "\n        // Rounds 60..79 of Chunk 0\n";
+        if (!emit_vulkan_expand_rounds(60, 80, "RND1_2", "SHA1_K3", 8, false)) {
+            ss << "        #pragma unroll\n"
+               << "        for (int i = 60; i < 80; i++) {\n"
+               << "            u32 wiA = EXPAND_W(wA, i);\n"
+               << "            u32 wiB = EXPAND_W(wB, i);\n"
+               << "            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);\n"
+               << "        }\n";
         }
-
+        ss << R"CUDA(
         u32 h0A = aA + SHA1_IV0, h1A = bA + SHA1_IV1, h2A = cA + SHA1_IV2, h3A = dA + SHA1_IV3, h4A = eA + SHA1_IV4;
         u32 h0B = aB + SHA1_IV0, h1B = bB + SHA1_IV1, h2B = cB + SHA1_IV2, h3B = dB + SHA1_IV3, h4B = eB + SHA1_IV4;
 )CUDA";
@@ -2519,19 +2661,27 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
             aA = h0A; bA = h1A; cA = h2A; dA = h3A; eA = h4A;
             aB = h0B; bB = h1B; cB = h2B; dB = h3B; eB = h4B;
 )CUDA";
-            ss << "            #pragma unroll\n"
-               << "            for (int i = 0; i < 20; i++) { u32 wk = " << extra_wk
-               << "; RND0_2(wk, wk); }\n"
-               << "            #pragma unroll\n"
-               << "            for (int i = 20; i < 40; i++) { u32 wk = " << extra_wk
-               << "; RND1_2(wk, wk); }\n"
-               << "            #pragma unroll\n"
-               << "            for (int i = 40; i < 60; i++) { u32 wk = " << extra_wk
-               << "; RND2_2(wk, wk); }\n"
-               << "            #pragma unroll\n"
-               << "            for (int i = 60; i < 80; i++) { u32 wk = " << extra_wk
-               << "; RND1_2(wk, wk); }\n"
-               << R"CUDA(            h0A += aA; h1A += bA; h2A += cA; h3A += dA; h4A += eA;
+            if (!emit_vulkan_extra_rounds(0, 20, "RND0_2", 12)) {
+                ss << "            #pragma unroll\n"
+                   << "            for (int i = 0; i < 20; i++) { u32 wk = " << extra_wk
+                   << "; RND0_2(wk, wk); }\n";
+            }
+            if (!emit_vulkan_extra_rounds(20, 40, "RND1_2", 12)) {
+                ss << "            #pragma unroll\n"
+                   << "            for (int i = 20; i < 40; i++) { u32 wk = " << extra_wk
+                   << "; RND1_2(wk, wk); }\n";
+            }
+            if (!emit_vulkan_extra_rounds(40, 60, "RND2_2", 12)) {
+                ss << "            #pragma unroll\n"
+                   << "            for (int i = 40; i < 60; i++) { u32 wk = " << extra_wk
+                   << "; RND2_2(wk, wk); }\n";
+            }
+            if (!emit_vulkan_extra_rounds(60, 80, "RND1_2", 12)) {
+                ss << "            #pragma unroll\n"
+                   << "            for (int i = 60; i < 80; i++) { u32 wk = " << extra_wk
+                   << "; RND1_2(wk, wk); }\n";
+            }
+            ss << R"CUDA(            h0A += aA; h1A += bA; h2A += cA; h3A += dA; h4A += eA;
             h0B += aB; h1B += bB; h2B += cB; h3B += dB; h4B += eB;
         }
 )CUDA";
@@ -2551,20 +2701,29 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
             aA = h0A; bA = h1A; cA = h2A; dA = h3A; eA = h4A;
             aB = h0B; bB = h1B; cB = h2B; dB = h3B; eB = h4B;
 )CUDA";
-        ss << "            #pragma unroll\n"
-           << "            for (int i = 0; i < 20; i++) { u32 wk = " << last_wk("i")
-           << "; RND0_2(wk, wk); }\n"
-           << "            #pragma unroll\n"
-           << "            for (int i = 20; i < 40; i++) { u32 wk = " << last_wk("i")
-           << "; RND1_2(wk, wk); }\n"
-           << "            #pragma unroll\n"
-           << "            for (int i = 40; i < 60; i++) { u32 wk = " << last_wk("i")
-           << "; RND2_2(wk, wk); }\n";
+        if (!emit_vulkan_expand_rounds(0, 20, "RND0_2", "0", 12, true)) {
+            ss << "            #pragma unroll\n"
+               << "            for (int i = 0; i < 20; i++) { u32 wk = " << last_wk("i")
+               << "; RND0_2(wk, wk); }\n";
+        }
+        if (!emit_vulkan_expand_rounds(20, 40, "RND1_2", "0", 12, true)) {
+            ss << "            #pragma unroll\n"
+               << "            for (int i = 20; i < 40; i++) { u32 wk = " << last_wk("i")
+               << "; RND1_2(wk, wk); }\n";
+        }
+        if (!emit_vulkan_expand_rounds(40, 60, "RND2_2", "0", 12, true)) {
+            ss << "            #pragma unroll\n"
+               << "            for (int i = 40; i < 60; i++) { u32 wk = " << last_wk("i")
+               << "; RND2_2(wk, wk); }\n";
+        }
         if (compiled.can_early_exit_r75 && d.ballot) {
-            ss << "\n            #pragma unroll\n"
-               << "            for (int i = 60; i < 76; i++) { u32 wk = " << last_wk("i")
-               << "; RND1_2(wk, wk); }\n"
-               << R"CUDA(
+            ss << "\n";
+            if (!emit_vulkan_expand_rounds(60, 76, "RND1_2", "0", 12, true)) {
+                ss << "            #pragma unroll\n"
+                   << "            for (int i = 60; i < 76; i++) { u32 wk = " << last_wk("i")
+                   << "; RND1_2(wk, wk); }\n";
+            }
+            ss << R"CUDA(
             const u32 h4A_early = rotl32(aA, 30) + h4A;
             const u32 h4B_early = rotl32(aB, 30) + h4B;
             const bool passA = hasA && check_h4(h4A_early);
@@ -2573,20 +2732,25 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
             emit_early_exit_skip(12);
             ss << R"CUDA(
 )CUDA";
-            ss << "            #pragma unroll\n"
-               << "            for (int i = 76; i < 80; i++) { u32 wk = " << last_wk("i")
-               << "; RND1_2(wk, wk); }\n"
-               << "            if (passA && check_full(h0A + aA, h1A + bA, h2A + cA, h3A + dA, "
+            if (!emit_vulkan_expand_rounds(76, 80, "RND1_2", "0", 12, true)) {
+                ss << "            #pragma unroll\n"
+                   << "            for (int i = 76; i < 80; i++) { u32 wk = " << last_wk("i")
+                   << "; RND1_2(wk, wk); }\n";
+            }
+            ss << "            if (passA && check_full(h0A + aA, h1A + bA, h2A + cA, h3A + dA, "
                   "h4A_early))\n                "
                << match_call("offA") << ";\n"
                << "            if (passB && check_full(h0B + aB, h1B + bB, h2B + cB, h3B + dB, "
                   "h4B_early))\n                "
                << match_call("offB") << ";\n";
         } else {
-            ss << "\n            #pragma unroll\n"
-               << "            for (int i = 60; i < 80; i++) { u32 wk = " << last_wk("i")
-               << "; RND1_2(wk, wk); }\n"
-               << "            if (hasA && check_full(h0A + aA, h1A + bA, h2A + cA, h3A + dA, "
+            ss << "\n";
+            if (!emit_vulkan_expand_rounds(60, 80, "RND1_2", "0", 12, true)) {
+                ss << "            #pragma unroll\n"
+                   << "            for (int i = 60; i < 80; i++) { u32 wk = " << last_wk("i")
+                   << "; RND1_2(wk, wk); }\n";
+            }
+            ss << "            if (hasA && check_full(h0A + aA, h1A + bA, h2A + cA, h3A + dA, "
                   "h4A + eA))\n                "
                << match_call("offA") << ";\n"
                << "            if (hasB && check_full(h0B + aB, h1B + bB, h2B + cB, h3B + dB, "

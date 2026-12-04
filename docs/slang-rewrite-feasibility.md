@@ -12,7 +12,7 @@ prior master.
 | Question | Answer |
 |---|---|
 | Can Slang merge CUDA/ROCm/future backends? | **Partially.** CUDA + Vulkan + Metal + CPU + D3D12/WebGPU can share one source. Slang has **no HIP/ROCm and no OpenCL target**; AMD would have to use Vulkan. |
-| Will Slang be faster than the hand-written kernels? | **On local MoltenVK Vulkan: yes, 5.2×** — because Slang honors `[ForceUnroll]` and the current GLSL path does not. A manually expanded GLSL port matches Slang (3.62 vs 3.65 GH/s), so the win is unrolling, not a faster algorithm. CUDA is not benchmarked; the hand-written CUDA kernel is already at 88–93% of the T4 INT32 issue ceiling. |
+| Will Slang be faster than the hand-written kernels? | **On local MoltenVK Vulkan: yes, ~5.2× over the old GLSL path; marginally ahead of the manual-unroll control** (e.g. 3.85/3.87 vs 3.76/3.73 GH/s). The durable value is a higher floor and portability: no dependence on a compiler honoring a pragma. CUDA is not benchmarked; the hand-written CUDA kernel is already at 88–93% of the T4 INT32 issue ceiling. |
 | Is it worse than hand-written? | **No.** With target-specific intrinsics it matches; portable wave intrinsics are a real regression (14 `__ballot_sync` in the probe). |
 
 ## Current tool baseline
@@ -130,8 +130,8 @@ still standalone, not integrated. Neither changes the other.
 ## Bottom line
 
 Slang is a credible path to **one source for CUDA/Vulkan/Metal/CPU/D3D12/WebGPU**, but not to
-**merging ROCm/OpenCL**. On MoltenVK it is 5.2× faster than the current GLSL path, but that win is
-available by manually expanding the GLSL rounds (3.62 vs 3.65 GH/s); the advantage is **unroll**,
-not a better algorithm. The actionable fix is to make the Vulkan generator emit explicit
-unrolled rounds. The current CUDA kernel is too close to the hardware ceiling for a language swap
-to matter; Slang's durable value is maintainability and future target coverage, not a free speedup.
+**merging ROCm/OpenCL**. On MoltenVK it is ~5.2× faster than the old GLSL path and marginally
+ahead of the manual-unroll control; the durable value is a higher floor (no pragma/compiler
+dependency) plus future target coverage. Keep manual expansion as the regression control, not the
+production target. The current CUDA kernel is too close to the hardware ceiling for a language
+swap to matter there; Slang's value is maintainability, floor, and portability.

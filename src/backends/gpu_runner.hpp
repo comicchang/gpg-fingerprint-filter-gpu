@@ -89,7 +89,7 @@ struct PreparedSearchJob {
     bool sha256 = false;
     u32 base_time = 0;
     u32 total_offsets = 0; // effective window: min(time_offset, base_time), never 0
-    u32 n_chunk = 0;       // SHA-1 chunks, or padded SHA-256 blocks (1 or 2)
+    u32 n_chunk = 0;       // SHA-1 chunks, or padded SHA-256 blocks (1..kMaxSha256Blocks)
     Sha1KeyPrecomp sha1{};        // valid when !sha256 (c0 + extra[0 .. n_chunk-2])
     Sha256SearchJob sha256_job{}; // valid when sha256
 

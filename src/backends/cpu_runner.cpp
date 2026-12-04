@@ -115,6 +115,11 @@ void sha256_fingerprint_words(const Sha256SearchJob &job, std::uint32_t ts,
             w[i] = job.w[1][i];
         sha256_compress(st, w);
     }
+    for (uint32_t b = 2; b < job.n_blocks; b++) {
+        for (int i = 0; i < 16; i++)
+            w[i] = job.w[b][i];
+        sha256_compress(st, w);
+    }
     std::memcpy(out, st, sizeof(st));
 }
 
@@ -198,8 +203,8 @@ CpuDeviceRunner::~CpuDeviceRunner() noexcept {
 
 void CpuDeviceRunner::ensure_kernel_compiled(u32 n_chunk) {
     if (pattern_.sha256) {
-        if (n_chunk < 1 || n_chunk > 2)
-            throw std::runtime_error("SHA-256 (v6/v5) patterns require n_chunk 1 or 2");
+        if (n_chunk < 1 || n_chunk > kMaxSha256Blocks)
+            throw std::runtime_error("SHA-256 (v6/v5/PQC) patterns require n_chunk 1..48");
     } else if (n_chunk < 1 || n_chunk > MAX_SHA1_CHUNKS) {
         throw std::runtime_error("invalid SHA-1 chunk count for the CPU backend");
     }

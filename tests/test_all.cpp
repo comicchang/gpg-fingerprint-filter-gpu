@@ -512,6 +512,58 @@ std::string strip_metal_include(const std::string &src) {
     return out;
 }
 
+// 4b. SHA-256 search-job builder must support 1..48 blocks and reject the 49th.
+void test_sha256_multiblock_builder() {
+    std::cout << "[4b/12] Verifying SHA-256 1..48-block job construction...\n";
+    const std::vector<size_t> sizes = {10, 47, 78, 119, 1216, 1984, 2624, 3063};
+    for (size_t n : sizes) {
+        std::vector<uint8_t> packet(n, 0x5Au);
+        packet[0] = 0x9B; // v6-style tag; the builder is structure-agnostic below byte 6
+        packet[5] = 0x06;
+        const Sha256SearchJob job = build_sha256_search_block(packet);
+        const uint32_t exp_blocks = static_cast<uint32_t>((n + 9 + 63) / 64);
+        check(job.n_blocks == exp_blocks,
+              "sha256_builder_" + std::to_string(n) + " blocks: got=" +
+                  std::to_string(job.n_blocks) + " exp=" + std::to_string(exp_blocks));
+
+        std::vector<uint8_t> expected(static_cast<size_t>(exp_blocks) * 64, 0);
+        std::copy(packet.begin(), packet.end(), expected.begin());
+        expected[6] = expected[7] = expected[8] = expected[9] = 0;
+        expected[n] = 0x80;
+        const uint64_t bits = static_cast<uint64_t>(n) * 8ull;
+        for (size_t i = 0; i < 8; i++)
+            expected[static_cast<size_t>(exp_blocks) * 64 - 8 + i] =
+                static_cast<uint8_t>((bits >> (56 - 8 * i)) & 0xFFu);
+
+        bool words_ok = true;
+        for (uint32_t b = 0; b < exp_blocks; b++) {
+            for (size_t i = 0; i < 16; i++) {
+                const size_t o = static_cast<size_t>(b) * 64 + i * 4;
+                const uint32_t word = (static_cast<uint32_t>(expected[o + 0]) << 24) |
+                                      (static_cast<uint32_t>(expected[o + 1]) << 16) |
+                                      (static_cast<uint32_t>(expected[o + 2]) << 8) |
+                                      static_cast<uint32_t>(expected[o + 3]);
+                if (job.w[b][i] != word) {
+                    words_ok = false;
+                    break;
+                }
+            }
+            if (!words_ok)
+                break;
+        }
+        check(words_ok, "sha256_builder_" + std::to_string(n) + " padded words match");
+    }
+
+    bool threw = false;
+    try {
+        const std::vector<uint8_t> too_big(kMaxSha256Blocks * 64 - 8, 0x11);
+        (void)build_sha256_search_block(too_big);
+    } catch (const std::runtime_error &) {
+        threw = true;
+    }
+    check(threw, "sha256_builder rejects a 49-block preimage");
+}
+
 // 5. Execute the generated CUDA kernels with CPU shims and compare their offsets
 // with libgcrypt fingerprints and the CPU pattern matcher.
 void test_generated_cuda_kernel_on_cpu() {
@@ -1598,6 +1650,174 @@ bool tool_available(const char *name) {
     return std::system(cmd.c_str()) == 0;
 }
 
+// Returns true when a Function/Private array is indexed by a non-constant value. The unrolled
+// SHA-1/SHA-256 round schedules must keep every state/schedule access constant-indexed; the
+// SHA-256 block-copy loop is the one intentional dynamic access and is allowed by variable name.
+bool has_dynamic_function_access(const std::string &spv_path,
+                                 const std::string &allowed_var) {
+    const std::string asm_path = spv_path + ".asm";
+    const std::string cmd = "spirv-dis " + spv_path + " -o " + asm_path + " >/dev/null 2>&1";
+    if (std::system(cmd.c_str()) != 0) {
+        std::remove(asm_path.c_str());
+        return true;
+    }
+    std::ifstream in(asm_path);
+    std::string line;
+    bool bad = false;
+    while (std::getline(in, line)) {
+        if (line.find("OpAccessChain %_ptr_Function") == std::string::npos)
+            continue;
+        if (line.find("%int_") != std::string::npos ||
+            line.find("%uint_") != std::string::npos)
+            continue;
+        if (!allowed_var.empty() && line.find(allowed_var) != std::string::npos)
+            continue;
+        bad = true;
+        break;
+    }
+    std::remove(asm_path.c_str());
+    return bad;
+}
+
+#if !defined(_WIN32)
+// 11b. Synthetic 20/32/42-block SHA-256 preimages (the PQC shape) through the exact Vulkan
+// kernel and CPU shim. This exercises the 2..n_blocks loop, not just the v5/v6 1/2-block path.
+void test_sha256_multiblock_vulkan_kernel_on_cpu() {
+    std::cout << "[11b/12] Executing synthetic 20/32/42-block SHA-256 Vulkan kernels...\n";
+    const uint32_t base_time = 0x65010008u;
+    const uint32_t n_offsets = 4096;
+    const CompiledPattern pat = compile_pattern_spec("[0-9]{10}", {false, true});
+
+    for (size_t n : {1216u, 1984u, 2624u}) {
+        std::vector<uint8_t> packet(n, 0x5Au);
+        packet[0] = 0x9B;
+        packet[5] = 0x06;
+        const Sha256SearchJob job = build_sha256_search_block(packet);
+        const uint32_t exp_blocks = static_cast<uint32_t>((n + 9 + 63) / 64);
+        check(job.n_blocks == exp_blocks,
+              "sha256_multiblock_" + std::to_string(n) + " blocks=" +
+                  std::to_string(job.n_blocks));
+
+        std::vector<uint32_t> expected;
+        for (uint32_t off = 0; off < n_offsets; off++) {
+            const uint32_t ts = base_time - off;
+            std::vector<uint8_t> msg = packet;
+            msg[6] = static_cast<uint8_t>(ts >> 24);
+            msg[7] = static_cast<uint8_t>(ts >> 16);
+            msg[8] = static_cast<uint8_t>(ts >> 8);
+            msg[9] = static_cast<uint8_t>(ts);
+            std::array<uint8_t, 32> digest{};
+            gcry_md_hash_buffer(GCRY_MD_SHA256, digest.data(), msg.data(), msg.size());
+            std::array<uint32_t, 8> h{};
+            for (size_t w = 0; w < h.size(); w++) {
+                for (size_t j = 0; j < 4; j++)
+                    h[w] = (h[w] << 8) | digest[w * 4 + j];
+            }
+            if (pat.matches_cpu(h.data()))
+                expected.push_back(off);
+        }
+        check(!expected.empty(), "sha256_multiblock_" + std::to_string(n) +
+                                    " has >=1 expected hit");
+
+        const std::string vk =
+            generate_fused_kernel(GpuBackendKind::Vulkan, job.n_blocks, pat);
+        check(has_substr(vk, "u32 w[768];") &&
+                  has_substr(vk, "for (u32 b = 2u; b < job.n_blocks; ++b)"),
+              "sha256_multiblock_" + std::to_string(n) + " emits the multi-block loop");
+
+        const std::string tag = std::to_string(platform_compat::process_id()) + "_mb" +
+                                std::to_string(n);
+        const std::string cpp_path = "/tmp/test_vk_mb_" + tag + ".cpp";
+        const std::string bin_path = "/tmp/test_vk_mb_" + tag + ".bin";
+        const std::string job_path = "/tmp/test_vk_mb_" + tag + ".bin.job";
+        {
+            std::ofstream fout(cpp_path);
+            fout << R"CPP(
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+typedef unsigned int uint;
+#define inout
+#define in
+inline uint atomicAdd(uint &p, uint v) { uint old = p; p += v; return old; }
+struct GlVec3 { uint x, y, z; };
+static GlVec3 gl_GlobalInvocationID{0, 0, 0};
+static GlVec3 gl_WorkGroupSize{1, 1, 1};
+static GlVec3 gl_NumWorkGroups{1, 1, 1};
+)CPP";
+            fout << glsl_to_cpp_shim(vk) << "\n";
+            fout << R"CPP(
+int main() {
+    std::FILE *fp = std::fopen(")CPP" << job_path << R"CPP(", "rb");
+    if (!fp || std::fread(&job, sizeof(job), 1, fp) != 1) return 2;
+    std::fclose(fp);
+    params.base_time = )CPP" << base_time << R"CPP(u;
+    params.total_offsets = )CPP" << n_offsets << R"CPP(u;
+    std::memset(&out_buf, 0, sizeof(out_buf));
+    gl_WorkGroupSize.x = 32u;
+    gl_NumWorkGroups.x = 4u;
+    for (uint tid = 0; tid < 128u; tid++) {
+        gl_GlobalInvocationID.x = tid;
+        kernel_main();
+    }
+    unsigned int n = out_buf.count < MAX_MATCHES ? out_buf.count : MAX_MATCHES;
+    std::printf("%u", out_buf.count);
+    for (unsigned int i = 0; i < n; i++) std::printf(" %u", out_buf.offsets[i]);
+    std::printf("\n");
+    return 0;
+}
+)CPP";
+        }
+        {
+            std::ofstream jf(job_path, std::ios::binary);
+            jf.write(reinterpret_cast<const char *>(&job), sizeof(job));
+        }
+
+        const char *cxx_env = std::getenv("CXX");
+        std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
+        const std::string cmd = cxx + " -std=c++17 -O2 -Wall -Wextra -Wno-unknown-pragmas "
+                                       "-Wno-unused-function -Wno-unused-parameter -Werror " +
+                                cpp_path + " -o " + bin_path;
+        check(std::system(cmd.c_str()) == 0,
+              "compile synthetic multi-block Vulkan kernel: " + std::to_string(n));
+
+        FILE *pipe = popen(bin_path.c_str(), "r");
+        check(pipe != nullptr, "run synthetic multi-block Vulkan harness");
+        char line[4096] = {};
+        check(std::fgets(line, sizeof(line), pipe) != nullptr,
+              "read synthetic multi-block output");
+        check(pclose(pipe) == 0, "synthetic multi-block harness exit 0");
+
+        std::istringstream iss(line);
+        uint32_t got_total = 0;
+        iss >> got_total;
+        std::vector<uint32_t> got;
+        uint32_t v;
+        while (iss >> v) got.push_back(v);
+        std::sort(got.begin(), got.end());
+        check(got_total == expected.size(),
+              "synthetic multi-block match count: got=" + std::to_string(got_total) +
+                  " exp=" + std::to_string(expected.size()));
+        if (got != expected) {
+            std::cout << "      [debug] n=" << n << " got:";
+            for (uint32_t x : got) std::cout << " " << x;
+            std::cout << " expected:";
+            for (uint32_t x : expected) std::cout << " " << x;
+            std::cout << "\n";
+        }
+        check(got == expected, "synthetic multi-block exact offsets match");
+
+        std::remove(cpp_path.c_str());
+        std::remove(bin_path.c_str());
+        std::remove(job_path.c_str());
+        std::cout << "      [OK] sha256_multiblock_" << n << " (" << job.n_blocks
+                  << " blocks, " << got_total << " hits)\n";
+    }
+}
+#endif
+
 // 11. Vulkan GLSL 4.50 dialect: structural checks, optional glslangValidator SPIR-V compilation,
 // and execution of the EXACT generated shader through the CPU shim against libgcrypt truth.
 void test_generated_vulkan_kernel_on_cpu() {
@@ -1611,8 +1831,11 @@ void test_generated_vulkan_kernel_on_cpu() {
     check(gpu_backend_from_name("VK") == GpuBackendKind::Vulkan, "backend aliases are case-insensitive");
 
     const bool have_glslang = tool_available("glslangValidator");
+    const bool have_spirv_dis = tool_available("spirv-dis");
     if (!have_glslang)
         std::cout << "      [skip] glslangValidator not on PATH: SPIR-V compilation check skipped\n";
+    if (!have_spirv_dis)
+        std::cout << "      [skip] spirv-dis not on PATH: dynamic-index check skipped\n";
 
     struct Case {
         std::string name;
@@ -1682,22 +1905,39 @@ void test_generated_vulkan_kernel_on_cpu() {
             if (chunks > 1) {
                 check(has_substr(vk, "ExtraChunkArgs extra[" + std::to_string(chunks - 1) + "];"),
                       tc.name + " declares the extra chunks inline in the std430 block");
-                check(has_substr(vk, "job.extra[" + std::to_string(chunks - 2) + "].wk[i]"),
-                      tc.name + " reads the final chunk straight from the SSBO");
+                const std::string last_extra = std::to_string(chunks - 2);
+                check(has_substr(vk, "job.extra[" + last_extra + "].wk[0]") &&
+                          has_substr(vk, "job.extra[" + last_extra + "].wk[79]"),
+                      tc.name + " reads the final chunk with constant unrolled indices");
+                check(!has_substr(vk, "EXPAND_W(wA, i)") &&
+                          !has_substr(vk, "wA[i]") && !has_substr(vk, "wB[i]") &&
+                          !has_substr(vk, "for (int i = 0; i < 80; i++)"),
+                      tc.name + " emits constant-index SHA-1 schedule rounds");
                 if (chunks > 2)
-                    check(has_substr(vk, "job.extra[ch].wk[i]"),
-                          tc.name + " walks the intermediate chunks in the SSBO");
+                    check(has_substr(vk, "job.extra[ch].wk[0]") &&
+                              has_substr(vk, "job.extra[ch].wk[79]"),
+                          tc.name + " walks the intermediate chunks with constant indices");
             }
         } else {
             check(has_substr(vk, "const u32 SHA256_IV0 = 0x6A09E667u"),
                   tc.name + " defines SHA-256 constants");
-            check(has_substr(vk, "u32 w[32];"), tc.name + " flattens the padded blocks to w[32]");
+            check(has_substr(vk, "u32 w[768];"),
+                  tc.name + " flattens up to 48 padded blocks to w[768]");
             check(has_substr(vk, "for (int i = 0; i < 16; i++) w[i] = job.w[16 + i];"),
                   tc.name + " reads block 1 from the flat word array");
+            if (chunks > 2) {
+                check(has_substr(vk, "for (u32 b = 2u; b < job.n_blocks; ++b)") &&
+                          has_substr(vk, "job.w[b * 16u + i]"),
+                      tc.name + " loops over blocks 2..n_blocks with constant round indices");
+            }
             check(has_substr(vk, "u32[8](SHA256_IV0") && has_substr(vk, "inout u32 st[8]"),
                   tc.name + " uses GLSL array constructors and inout parameters");
             check(has_substr(vk, "const u32 SHA256_K[64] = u32[64]("),
                   tc.name + " initializes K[] as a GLSL const array");
+            check(!has_substr(vk, "for (int i = 0; i < 64; i++)") &&
+                      !has_substr(vk, "for (int t = 0; t < 64; t++)") &&
+                      !has_substr(vk, "SHA256_K[t]"),
+                  tc.name + " emits constant-index SHA-256 schedule rounds");
         }
 
         // ---- glslangValidator: compile the EXACT shader to SPIR-V ----
@@ -1716,6 +1956,13 @@ void test_generated_vulkan_kernel_on_cpu() {
             uint32_t magic = 0;
             spv.read(reinterpret_cast<char *>(&magic), sizeof(magic));
             check(spv.good() && magic == 0x07230203u, tc.name + " produced a SPIR-V module");
+            if (have_spirv_dis) {
+                // SHA-256's block-copy loop is intentional; its round schedule must stay
+                // constant-indexed. SHA-1 has no allowed dynamic Function access at all.
+                const std::string allowed = sha256 ? "%w_0" : "";
+                check(!has_dynamic_function_access(spv_path, allowed),
+                      tc.name + " has no dynamic function-array indexing in the unrolled rounds");
+            }
             std::remove(src_path.c_str());
             std::remove(spv_path.c_str());
         }
@@ -1826,6 +2073,167 @@ int main() {
                   << ", glslang=" << (have_glslang ? "SPIR-V OK" : "skipped") << ", verified "
                   << got_total_count << " hits across " << tc.n_offsets << " offsets)\n";
     }
+
+    // ---- Opt-in Vulkan subgroup ballot (Round-75 early exit) ----
+#if GPG_EARLY_EXIT_MODE == 0
+    {
+        const std::string sub_name = "vk_ed25519_subgroup_r75";
+        GPGKey key("ed25519");
+        const auto fpr_pkt = key.load_fpr_hash_packet();
+        const bool sha256 = fpr_pkt[0] == 0x9A || fpr_pkt[0] == 0x9B;
+        const uint32_t chunks = sha256 ? GPGKey::expected_hash_chunks("ed25519")
+                                       : sha1_padded_chunk_count(fpr_pkt.size());
+        const CompiledPattern pat = compile_pattern_spec("@pal(4)", {false, sha256});
+        check(pat.can_early_exit_r75, sub_name + " pattern is Round-75 eligible");
+        const std::string vk = generate_fused_kernel(GpuBackendKind::Vulkan, chunks, pat, true);
+
+        check(has_substr(vk, "#extension GL_KHR_shader_subgroup_vote : require"),
+              sub_name + " requires GL_KHR_shader_subgroup_vote");
+        check(has_substr(vk, "subgroupAll"), sub_name + " uses subgroupAll");
+        check(has_substr(vk, "warp_all(!(passA || passB))"),
+              sub_name + " gates the early-exit with warp_all");
+        check(has_substr(vk, "loop_end"), sub_name + " emits the 64-aligned loop_end");
+        check(has_substr(vk, "hasA = (offA < total_offsets)"),
+              sub_name + " masks tail lanes through hasA");
+
+        // ---- glslangValidator: the subgroup variant must still be valid Vulkan SPIR-V ----
+        if (have_glslang) {
+            const std::string tag = std::to_string(platform_compat::process_id()) + "_sub";
+            const std::string src_path = "/tmp/test_vk_" + tag + ".comp";
+            const std::string spv_path = "/tmp/test_vk_" + tag + ".spv";
+            {
+                std::ofstream fout(src_path);
+                fout << vk;
+            }
+            const std::string cmd = "glslangValidator -V --target-env vulkan1.1 -S comp " +
+                                    src_path + " -o " + spv_path + " >/dev/null 2>&1";
+            check(std::system(cmd.c_str()) == 0,
+                  sub_name + " compiles to SPIR-V with glslangValidator");
+            std::ifstream spv(spv_path, std::ios::binary);
+            uint32_t magic = 0;
+            spv.read(reinterpret_cast<char *>(&magic), sizeof(magic));
+            check(spv.good() && magic == 0x07230203u, sub_name + " produced a SPIR-V module");
+            std::remove(src_path.c_str());
+            std::remove(spv_path.c_str());
+        }
+
+        // ---- Execution through the GLSL -> C++ shim ----
+        // subgroupAll is modelled as a one-lane subgroup (subgroupAll(c) == c): a subgroup of one
+        // is trivially converged, and the skip is only taken when the lane's own candidates fail,
+        // so this exercises the early-exit path without changing match semantics.
+        const uint32_t base_time = 0x65010008u;
+        const uint32_t n_offsets = 4099;
+        const std::vector<uint32_t> expected_offsets =
+            expected_offsets_for(key, fpr_pkt, sha256, pat, base_time, n_offsets);
+        check(!expected_offsets.empty(), sub_name + " should have >= 1 expected hit in test window");
+
+        const std::string tag = std::to_string(platform_compat::process_id()) + "_sub";
+        const std::string cpp_path = "/tmp/test_vk_kernel_" + tag + ".cpp";
+        const std::string bin_path = "/tmp/test_vk_kernel_" + tag + ".bin";
+        const std::string job_path = "/tmp/test_vk_job_" + tag + ".bin";
+        std::string shim_src = vk;
+        shim_src = replace_all(shim_src, "#extension GL_KHR_shader_subgroup_vote : require\n", "");
+        {
+            std::ofstream fout(cpp_path);
+            fout << R"CPP(
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+// Vulkan/GLSL built-ins emulated for the CPU shim.
+typedef unsigned int uint;
+#define inout
+#define in
+inline uint atomicAdd(uint &p, uint v) { uint old = p; p += v; return old; }
+// One-lane subgroup model: convergent by construction.
+inline bool subgroupAll(bool cond) { return cond; }
+struct GlVec3 { uint x, y, z; };
+static GlVec3 gl_GlobalInvocationID{0, 0, 0};
+static GlVec3 gl_WorkGroupSize{1, 1, 1};
+static GlVec3 gl_NumWorkGroups{1, 1, 1};
+
+)CPP";
+            fout << glsl_to_cpp_shim(shim_src) << "\n";
+            fout << R"CPP(
+int main() {
+    std::FILE *fp = std::fopen(")CPP" << job_path << R"CPP(", "rb");
+    if (!fp || std::fread(&job, sizeof(job), 1, fp) != 1) return 2;
+    std::fclose(fp);
+
+    params.base_time = )CPP" << base_time << R"CPP(u;
+    params.total_offsets = )CPP" << n_offsets << R"CPP(u;
+
+    std::memset(&out_buf, 0, sizeof(out_buf));
+    gl_WorkGroupSize.x = 32u;
+    gl_NumWorkGroups.x = 4u;
+    for (uint tid = 0; tid < 128u; tid++) {
+        gl_GlobalInvocationID.x = tid;
+        kernel_main();
+    }
+
+    unsigned int n = out_buf.count < MAX_MATCHES ? out_buf.count : MAX_MATCHES;
+    std::printf("%u", out_buf.count);
+    for (unsigned int i = 0; i < n; i++) std::printf(" %u", out_buf.offsets[i]);
+    std::printf("\n");
+    return 0;
+}
+)CPP";
+        }
+
+        {
+            std::ofstream jf(job_path, std::ios::binary);
+            const PreparedSearchJob job = prepare_search_job(key, pat, base_time, n_offsets);
+            jf.write(reinterpret_cast<const char *>(job.payload()),
+                     static_cast<std::streamsize>(job.payload_bytes()));
+        }
+
+        const char *cxx_env = std::getenv("CXX");
+        std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
+        std::string cmd = cxx + " -std=c++17 -O2 -Wall -Wextra -Wno-unknown-pragmas "
+                                "-Wno-unused-function -Wno-unused-parameter -Werror " +
+                          cpp_path + " -o " + bin_path;
+        check(std::system(cmd.c_str()) == 0, "compile subgroup Vulkan kernel on CPU: " + sub_name);
+
+        FILE *pipe = popen(bin_path.c_str(), "r");
+        check(pipe != nullptr, "run compiled subgroup Vulkan harness: " + sub_name);
+        char line[4096] = {};
+        check(std::fgets(line, sizeof(line), pipe) != nullptr,
+              "read subgroup Vulkan kernel output: " + sub_name);
+        check(pclose(pipe) == 0, "subgroup Vulkan kernel harness exit 0: " + sub_name);
+
+        std::istringstream iss(line);
+        uint32_t got_total_count = 0;
+        iss >> got_total_count;
+        std::vector<uint32_t> got_offsets;
+        uint32_t v;
+        while (iss >> v) got_offsets.push_back(v);
+        std::sort(got_offsets.begin(), got_offsets.end());
+        check(got_total_count == expected_offsets.size(),
+              sub_name + " match count: got=" + std::to_string(got_total_count) +
+                  " exp=" + std::to_string(expected_offsets.size()));
+        check(got_offsets == expected_offsets, sub_name + " exact offset list match");
+
+        std::remove(cpp_path.c_str());
+        std::remove(bin_path.c_str());
+        std::remove(job_path.c_str());
+
+        // ---- Negative: an ineligible pattern never takes the early exit ----
+        // The flag still selects the subgroup dialect, so the `#extension` and the unused
+        // `warp_all` helper are emitted; what must disappear is the ballot-guarded skip itself.
+        const CompiledPattern pat_neg = compile_pattern_spec("*bee*", {false, sha256});
+        check(!pat_neg.can_early_exit_r75, sub_name + " *bee* is not Round-75 eligible");
+        const std::string vk_neg = generate_fused_kernel(GpuBackendKind::Vulkan, chunks, pat_neg, true);
+        check(!has_substr(vk_neg, "warp_all(!(passA || passB))") && !has_substr(vk_neg, "passA"),
+              sub_name + " ineligible pattern emits no subgroup early-exit call");
+        std::cout << "      [OK] " << sub_name << " (" << chunks << " chunk"
+                  << (chunks > 1 ? "s" : "") << ", subgroupAll, verified " << got_total_count
+                  << " hits across " << n_offsets << " offsets)\n";
+    }
+#else
+    std::cout << "      [skip] Vulkan subgroup early-exit check requires GPG_EARLY_EXIT_MODE=0\n";
+#endif
 }
 
 // 12. dlopen plugin hot-loading: a throwaway module is built, discovered via
@@ -2006,6 +2414,7 @@ int main() {
     test_rfc_25519_vectors();
     test_gpg_packets();
     test_sha1_precomp_equivalence();
+    test_sha256_multiblock_builder();
     test_pattern_dsl_and_errors();
 #if !defined(_WIN32)
     test_generated_cuda_kernel_on_cpu();
@@ -2017,6 +2426,7 @@ int main() {
     test_worker_shutdown_stress();
 #if !defined(_WIN32)
     test_generated_vulkan_kernel_on_cpu();
+    test_sha256_multiblock_vulkan_kernel_on_cpu();
     test_backend_plugin_hotload();
 #else
     std::cout << "[5-8,11-12/12] Skipped generated-kernel and plugin hot-load harnesses: "
