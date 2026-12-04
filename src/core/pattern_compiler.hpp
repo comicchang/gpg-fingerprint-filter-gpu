@@ -117,25 +117,30 @@ CompiledPattern compile_pattern_spec(const std::string &input,
 // Loads and joins patterns from a file (one pattern per line, '#' comments and blank lines ignored).
 std::string load_pattern_file(const std::string &path);
 
+// Maximum SHA-256 fingerprint preimage size. 48 blocks (3072 bytes) covers the largest
+// OpenPGP PQC subkey preimages (ML-DSA-87 is ~42 blocks) while keeping the by-value
+// CUDA/HIP kernel argument below the 4 KiB parameter limit.
+inline constexpr uint32_t kMaxSha256Blocks = 48;
+
 // Padded SHA-256 search job for one fingerprint preimage (by-value kernel argument).
-// Layout matches `KernelJobArgs` in the generated CUDA source exactly (4 + 2*64 bytes).
-//   n_blocks: 1 for an RFC 9580 v6 preimage (47 bytes), 2 for a LibrePGP v5 public-key
-//             fingerprint preimage (0x9A || 4-octet length || key packet, e.g. 78/81 bytes).
-//   w[b][i]:  big-endian words of padded message block b; unused block 1 words stay zero.
+// Layout matches `KernelJobArgs` in the generated CUDA source exactly (4 + 48*64 bytes).
+//   n_blocks: 1..kMaxSha256Blocks padded message blocks. Existing v6 preimages use 1 and
+//             LibrePGP v5 uses 2; the loop exists for future PQC subkeys.
+//   w[b][i]:  big-endian words of padded message block b; unused blocks stay zero.
 // Block 0 holds the preimage with the creation-time bytes at offsets 6..9 zeroed, so the
 // kernel can OR each candidate timestamp into W1 (ts >> 16) and W2 (ts << 16).
 struct Sha256SearchJob {
     uint32_t n_blocks = 0;
-    uint32_t w[2][16] = {};
+    uint32_t w[kMaxSha256Blocks][16] = {};
 };
 
 // Builds the padded SHA-256 search job for a fingerprint preimage.
-// `packet` must be the exact preimage bytes, 10..119 bytes long (that is 1 or 2 padded
-// blocks): 47 bytes for RFC 9580 v6 (0x9B || 4-octet length || 42-byte key packet) or
-// LibrePGP v5 public-key preimages such as 78/81 bytes for Ed448/X448 keys. The
-// creation-time bytes at offsets 6..9 are zeroed (the kernel ORs in the candidate time);
-// standard SHA-256 padding (0x80 then the 64-bit big-endian bit length) closes the last
-// block. Any other length throws std::runtime_error.
+// `packet` must be the exact preimage bytes, 10..3063 bytes long (1..48 padded blocks):
+// 47 bytes for RFC 9580 v6 (0x9B || 4-octet length || 42-byte key packet), LibrePGP v5
+// public-key preimages such as 78/81 bytes for Ed448/X448 keys, or a future PQC subkey
+// preimage. The creation-time bytes at offsets 6..9 are zeroed (the kernel ORs in the
+// candidate time); standard SHA-256 padding (0x80 then the 64-bit big-endian bit length)
+// closes the last block. Any other length throws std::runtime_error.
 Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet);
 
 // Emits the SWAR pattern predicates (check_h4 / check_full) in the requested kernel dialect:
@@ -151,10 +156,10 @@ std::string generate_match_functions(GpuBackendKind backend, const CompiledPatte
 // the backend primitives differ.
 //
 // For v4 SHA-1 patterns (compiled.sha256 == false) `n_chunk` must be 1..11.
-// For SHA-256 patterns (compiled.sha256 == true) `n_chunk` must be 1 or 2; the emitted source
-// is identical for both values (the kernel compresses `job.n_blocks` blocks at run time), so
-// either value is a safe kernel-cache key. The kernel is `sha256_vanity_fused` and writes no
-// digest: the final 8 words are compared in registers.
+// For SHA-256 patterns (compiled.sha256 == true) `n_chunk` must be 1..kMaxSha256Blocks; the
+// emitted source is identical for all values (the kernel compresses `job.n_blocks` blocks at
+// run time), so any value is a safe kernel-cache key. The kernel is `sha256_vanity_fused` and
+// writes no digest: the final 8 words are compared in registers.
 // Features:
 //   - Zero global memory fingerprint traffic (all words stay register-resident)
 //   - 2-way ILP per thread (feeds Ampere sm_86 & Blackwell sm_120 dual/unified INT32 pipes)
@@ -164,12 +169,12 @@ std::string generate_match_functions(GpuBackendKind backend, const CompiledPatte
 //     and v_lop3_32, with `loop_end` rounded to 128 so wave32 and wave64 stay converged
 //   - Automatic Round-75 Early-Exit with warp __all_sync / __all / simd_all pruning when
 //     can_early_exit_r75 == true
-//   - SHA-256: 1 or 2 padded blocks with chaining state carried across them, static 64
-//     rounds per block, candidate timestamp split across W1/W2 of block 0
+//   - SHA-256: 1..kMaxSha256Blocks padded blocks with chaining state carried across them,
+//     static 64 rounds per block, candidate timestamp split across W1/W2 of block 0
 //   - SWAR 32-bit bitwise pattern matching + atomic match ring buffer (no data race)
 //   - Vulkan: GLSL 4.50 (`#version 450`), std430 storage buffers + 8-byte push constants,
 //     `layout(local_size_x_id = 0)` specialization constant for the workgroup size, flat
-//     `u32 w[32]` SHA-256 padding, and a pure 32-bit overflow-guarded grid-stride loop
+//     `u32 w[768]` SHA-256 padding, and a pure 32-bit overflow-guarded grid-stride loop
 //     (no GL_EXT_shader_explicit_arithmetic_types_int64 dependency)
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
                                   const CompiledPattern &compiled,

@@ -37,7 +37,7 @@ static_assert(offsetof(Sha1KeyPrecomp, c0) == sizeof(u32),
 static_assert(offsetof(Sha1KeyPrecomp, extra) - offsetof(Sha1KeyPrecomp, c0) ==
                   sizeof(Sha1Chunk0Precomp),
               "c0 and extra must stay contiguous (MSL KernelJobArgs prefix)");
-static_assert(sizeof(Sha256SearchJob) == 4 + 2 * 16 * 4,
+static_assert(sizeof(Sha256SearchJob) == 4 + kMaxSha256Blocks * 16 * 4,
               "Sha256SearchJob must stay layout-identical to MSL KernelJobArgs");
 
 std::string ns_error(NSError *err) {

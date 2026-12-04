@@ -5,6 +5,10 @@ All notable changes to `gpg-fingerprint-filter-gpu` are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **SHA-256 Multi-Block Preimages (PQC foundation)**: `Sha256SearchJob` now supports
+  1..48 padded blocks (3076 bytes, under the CUDA/HIP 4 KiB by-value limit); kernels keep the
+  1/2-block fast path and add a single 2..n_blocks copy loop. Synthetic 20/32/42-block Vulkan
+  CPU-shim tests match libgcrypt; see [`docs/sha256-multiblock-preimage.md`](docs/sha256-multiblock-preimage.md).
 - **Vulkan Explicit Round Unrolling**: The Vulkan dialect now emits constant-index SHA-1/SHA-256
   rounds instead of relying on `#pragma unroll`, which glslang/shaderc ignores. MoltenVK:
   `ed25519` 0.70–0.74 → 3.76–3.88 GH/s (~5.2×), `rsa2048` ~444 → 760 MH/s (~1.7×),

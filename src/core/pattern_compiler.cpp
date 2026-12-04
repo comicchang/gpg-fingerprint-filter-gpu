@@ -837,22 +837,21 @@ Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet) {
     // Accepted preimages are `tag || 4-octet length || public key packet body`:
     //   RFC 9580 v6 : 47 bytes (0x9B + 42), one SHA-256 block after padding.
     //   LibrePGP v5 : 78/81 bytes for Ed448/X448 (0x9A + 73/76), two blocks after padding.
-    // A message of n bytes needs n + 1 (0x80) + 8 (bit length) <= n_blocks * 64 bytes, so
-    // anything in 10..119 bytes fits the two-block job; shorter messages cannot even hold
-    // the version + creation-time fields the timestamp patch relies on.
+    // Future PQC subkeys are larger; 48 blocks covers the ML-DSA-87 case (~42 blocks).
+    // A message of n bytes needs n + 1 (0x80) + 8 (bit length) <= n_blocks * 64 bytes.
     static constexpr size_t kMinPreimage = 10;
-    static constexpr size_t kMaxPreimage = 2 * 64 - 9; // 119
+    static constexpr size_t kMaxPreimage = kMaxSha256Blocks * 64 - 9; // 3063
     if (packet.size() < kMinPreimage || packet.size() > kMaxPreimage)
         throw std::runtime_error(
             "SHA-256 fingerprint preimage must be " + std::to_string(kMinPreimage) + ".." +
             std::to_string(kMaxPreimage) +
-            " bytes (RFC 9580 v6: 47, LibrePGP v5 Ed448/X448: 78/81), got " +
+            " bytes (RFC 9580 v6: 47, LibrePGP v5 Ed448/X448: 78/81, PQC up to 3063), got " +
             std::to_string(packet.size()));
 
     const size_t n = packet.size();
-    const uint32_t n_blocks = (n + 9 <= 64) ? 1u : 2u;
+    const uint32_t n_blocks = static_cast<uint32_t>((n + 9 + 63) / 64);
 
-    std::array<uint8_t, 128> msg{};
+    std::array<uint8_t, kMaxSha256Blocks * 64> msg{};
     std::copy(packet.begin(), packet.end(), msg.begin());
 
     // Zero only the 4-octet creation-time field at preimage offsets 6..9 (both v5 and v6 put
@@ -913,7 +912,7 @@ struct KernelDialect {
     bool vulkan;
     bool has_u64;           // 64-bit grid-stride counters (Vulkan is pure 32-bit)
     bool ballot;            // warp/SIMD-group-wide all() for the Round-75 early exit
-    bool flat_sha256_words; // SSBO lays the padded blocks out as a flat u32 w[32]
+    bool flat_sha256_words; // SSBO lays the padded blocks out as a flat u32 w[768]
     bool inline_last_extra; // GLSL addresses the final extra chunk through the SSBO directly
     bool cuda_ptx;          // inline PTX LOP3 / funnel shifts (CUDA dialect only)
 
@@ -1345,9 +1344,10 @@ std::string load_pattern_file(const std::string &path) {
 // benefit from 2-way ILP here), and tests/test_all.cpp executes every dialect against
 // libgcrypt ground truth. OpenCL kernels receive the job through a `__global const` pointer
 // (safer across quirky OpenCL drivers than `__constant`, whose size limit is not guaranteed);
-// Vulkan receives it through an std430 storage buffer with a flat `u32 w[32]` layout.
+// Vulkan receives it through an std430 storage buffer with a flat `u32 w[768]` layout.
 static std::string generate_sha256_fused_kernel(const KernelDialect &d,
-                                                const CompiledPattern &compiled) {
+                                                const CompiledPattern &compiled,
+                                                uint32_t n_chunk) {
     const bool metal = d.metal;
     const bool opencl = d.opencl;
     const bool vulkan = d.vulkan;
@@ -1382,8 +1382,8 @@ struct MatchBuffer {
 
 // Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
 struct KernelJobArgs {
-    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
-    u32 w[2][16];   // big-endian words of each padded 64-byte message block
+    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
+    u32 w[48][16];   // big-endian words of up to 48 padded 64-byte message blocks
 };
 
 // Host-side DispatchParams: base_time + window size (buffer 1).
@@ -1444,8 +1444,8 @@ struct MatchBuffer {
 
 // Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
 struct KernelJobArgs {
-    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
-    u32 w[2][16];   // big-endian words of each padded 64-byte message block
+    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
+    u32 w[48][16];   // big-endian words of up to 48 padded 64-byte message blocks
 };
 
 static inline u32 rotr32(u32 x, u32 n) {
@@ -1495,11 +1495,11 @@ const u32 SHA256_IV5 = 0x9B05688Cu;
 const u32 SHA256_IV6 = 0x1F83D9ABu;
 const u32 SHA256_IV7 = 0x5BE0CD19u;
 
-// std430 SSBO layout. Must stay layout-identical to Sha256SearchJob: `w[2][16]` is flattened so
-// the shader needs no nested-array indexing (block 0 = w[0..15], block 1 = w[16..31]).
+// std430 SSBO layout. Must stay layout-identical to Sha256SearchJob: `w[48][16]` is flattened
+// so the shader needs no nested-array indexing (block b = w[b*16 .. b*16+15]).
 struct KernelJobArgs {
-    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
-    u32 w[32];      // big-endian words of each padded 64-byte message block
+    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
+    u32 w[768];     // big-endian words of up to 48 padded 64-byte message blocks
 };
 
 // 8-byte push constant: base_time + window size.
@@ -1568,8 +1568,8 @@ struct MatchBuffer {
 
 // Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
 struct KernelJobArgs {
-    u32 n_blocks;   // 1 (RFC 9580 v6, 47-byte preimage) or 2 (LibrePGP v5, e.g. 78/81 bytes)
-    u32 w[2][16];   // big-endian words of each padded 64-byte message block
+    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
+    u32 w[48][16];   // big-endian words of up to 48 padded 64-byte message blocks
 };
 
 __device__ __forceinline__ u32 sha256_ch(u32 x, u32 y, u32 z) {
@@ -1796,6 +1796,19 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
             sha256_compress(st, w);
         }
 
+        )GLSL";
+        if (n_chunk > 2) {
+            ss << R"GLSL(
+        // Blocks 2..n_blocks (future PQC subkeys): only this copy loop is dynamic; the
+        // 64-round schedule inside sha256_compress stays constant-indexed.
+        for (u32 b = 2u; b < job.n_blocks; ++b) {
+            #pragma unroll
+            for (int i = 0; i < 16; i++) w[i] = job.w[b * 16u + i];
+            sha256_compress(st, w);
+        }
+)GLSL";
+        }
+        ss << R"GLSL(
         // No digest is written: compare the final 8 words directly in registers.
         if (check_full(st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7])) {
             record_match(off);
@@ -1837,7 +1850,21 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
     ss << "            for (int i = 0; i < 16; i++) w[i] = " << d.job("w[1][i]") << ";\n";
     ss << R"K(            sha256_compress(st, w);
         }
-
+)K";
+    if (n_chunk > 2) {
+        ss << R"K(
+        // Blocks 2..n_blocks (future PQC subkeys): only this copy loop is dynamic; the
+        // 64-round schedule inside sha256_compress stays constant-indexed.
+)K";
+        ss << "        for (u32 b = 2u; b < " << d.job("n_blocks") << "; ++b) {\n";
+        ss << R"K(            #pragma unroll
+)K";
+        ss << "            for (int i = 0; i < 16; i++) w[i] = " << d.job("w[b][i]") << ";\n";
+        ss << R"K(            sha256_compress(st, w);
+        }
+)K";
+    }
+    ss << R"K(
         // No digest is written: compare the final 8 words directly in registers.
         if (check_full(st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7])) {
             record_match(out, off);
@@ -1865,11 +1892,11 @@ static std::string rewrite_metal_unroll(std::string source) {
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
                                   const CompiledPattern &compiled, bool vulkan_subgroup) {
     if (compiled.sha256) {
-        // The SHA-256 kernel compresses `job.n_blocks` (1 or 2) blocks at run time, so the
-        // emitted source is identical for n_chunk 1 and 2: either value is a safe cache key.
-        if (n_chunk < 1 || n_chunk > 2)
-            throw std::runtime_error("SHA-256 (v6/v5) patterns require n_chunk 1 or 2");
-        std::string source = generate_sha256_fused_kernel(dialect_of(backend), compiled);
+        // The SHA-256 kernel compresses `job.n_blocks` (1..48) blocks at run time, so the
+        // emitted source is identical for every n_chunk: any valid value is a safe cache key.
+        if (n_chunk < 1 || n_chunk > kMaxSha256Blocks)
+            throw std::runtime_error("SHA-256 (v6/v5/PQC) patterns require n_chunk 1..48");
+        std::string source = generate_sha256_fused_kernel(dialect_of(backend), compiled, n_chunk);
         return backend == GpuBackendKind::Metal ? rewrite_metal_unroll(std::move(source))
                                                : std::move(source);
     }
