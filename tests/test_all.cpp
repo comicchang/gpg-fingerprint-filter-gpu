@@ -1993,7 +1993,7 @@ extern "C" const GpuBackendPluginV1 *gpg_filter_backend_v1() {
     check(std::find(after.begin(), after.end(), "fake") == after.end(),
           "the fake plugin is gone after the reload");
 
-    std::system(("rm -rf '" + dir + "'").c_str());
+    (void)std::system(("rm -rf '" + dir + "'").c_str());
 }
 #endif // !_WIN32
 
