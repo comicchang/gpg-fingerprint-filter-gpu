@@ -6,6 +6,12 @@ The script builds the current checkout and the 740efd8 baseline in a temporary
 git worktree, runs both binaries with the same pattern/device/window, and
 reports median hashes per second plus the end-to-end speedup.
 
+The legacy baseline is a two-stage kernel: it allocates five host arrays of
+``window * 4`` bytes (one per SHA-1 state word), so a 2e9 window needs ~40 GB
+and OOMs on a 16 GB T4 / 24 GB L4 / 40 GB A100. ``--window auto`` sizes the
+window from the GPU's total memory so both binaries can run; the effective
+window is recorded in the JSON and printed in ``--plan``.
+
 The tool prints an average speed when it receives SIGINT, so each measured run
 is a fixed-duration process; no pattern is expected to match (64-bit suffix).
 """
@@ -26,11 +32,45 @@ import time
 BASELINE_COMMIT = "740efd8"
 PATTERN = "deadbeefdeadbeef"  # 64-bit suffix; no match is expected in 2e9 timestamps
 BASE_TIME = "4102444800"  # 2100-01-01, leaves a full 2e9-second window above zero
-WINDOW = "2000000000"
+MAX_WINDOW = "2000000000"  # largest window the harness will use on an >=80 GB device
 TPB = "256"
 OUTDIR = "/tmp/gpg-bench-out"
 BASELINE_DIR = "/tmp/gpg-bench-baseline"
 KEYGEN_WINDOW = "65536"
+
+# Legacy baseline memory model: key_test.hpp declares `u32 *h[5]`; key_test.cpp mallocs
+# batch_size = n_block * thread_per_block = window elements for every one of the five.
+BASELINE_HOST_ARRAYS = 5
+BYTES_PER_OFFSET = 4
+MEMORY_HEADROOM = 0.5  # auto mode uses at most half of the device's total memory
+FALLBACK_WINDOW = "100000000"  # no nvidia-smi / unknown memory: safe on a 16 GB T4
+
+
+def detect_gpu_memory_mib() -> int | None:
+    """Total memory of the first CUDA device, or None when nvidia-smi is unavailable."""
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            text=True, stderr=subprocess.DEVNULL, timeout=10,
+        ).strip()
+        first = out.splitlines()[0].split(",")[0].strip()
+        return int(first)
+    except Exception:  # noqa: BLE001 - best-effort probe; auto mode has a fallback
+        return None
+
+
+def resolve_window(requested: str, total_mib: int | None) -> str:
+    """Explicit --window wins; 'auto' keeps the legacy 5-array baseline within budget."""
+    if requested and requested.lower() != "auto":
+        return str(int(requested))
+    if total_mib and total_mib > 0:
+        budget = int(total_mib * 1024 * 1024 * MEMORY_HEADROOM)
+        max_by_memory = budget // (BASELINE_HOST_ARRAYS * BYTES_PER_OFFSET)
+        window = min(int(MAX_WINDOW), max_by_memory)
+        # Round down to 1e6 so the effective window is readable in logs/JSON.
+        window = max(1_000_000, (window // 1_000_000) * 1_000_000)
+        return str(window)
+    return FALLBACK_WINDOW
 
 
 def sh(cmd: list[str], cwd: str | None = None, timeout: int | None = None,
@@ -110,8 +150,7 @@ def build_baseline(repo: str, cuda_path: str) -> str | None:
 
 
 def bench_version(label: str, parse_mode: str, binary: str, algo: str, seconds: int,
-                  runs: int, cwd: str, env: dict[str, str],
-                  window: str = WINDOW) -> list[dict]:
+                  runs: int, cwd: str, env: dict[str, str], window: str) -> list[dict]:
     if parse_mode == "current":
         args = ["-a", algo, "-b", BASE_TIME, "-t", window, "-w", TPB, "-n", "0",
                 "--backend", "cuda"]
@@ -166,6 +205,9 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=3, help="measured runs per algorithm/version")
     parser.add_argument("--algos", default="ed25519,cv25519", help="comma-separated algorithm list")
     parser.add_argument("--out", default="/tmp/gpg_bench.json")
+    parser.add_argument("--window", default="auto",
+                        help="timestamp window per key ('auto' fits the legacy baseline in "
+                             "half the device memory, or an explicit integer)")
     parser.add_argument("--skip-baseline", action="store_true")
     parser.add_argument("--skip-keygen", action="store_true")
     parser.add_argument("--cuda-path", default=os.environ.get("CUDA_PATH", "/usr/local/cuda"))
@@ -174,10 +216,13 @@ def main() -> int:
 
     repo = os.path.abspath(args.repo)
     algos = [item.strip() for item in args.algos.split(",") if item.strip()]
+    memory_mib = detect_gpu_memory_mib()
+    window = resolve_window(args.window, memory_mib)
     if args.plan:
         print(f"repo={repo}\nbaseline={BASELINE_COMMIT}\nalgos={algos}\n"
               f"seconds={args.seconds} runs={args.runs}\n"
-              f"pattern={PATTERN} window={WINDOW} base={BASE_TIME}")
+              f"pattern={PATTERN} window={window} (requested={args.window}, "
+              f"memory={memory_mib} MiB) base={BASE_TIME}")
         return 0
     if not os.path.isdir(os.path.join(repo, ".git")):
         print(f"not a git checkout: {repo}", file=sys.stderr)
@@ -200,11 +245,18 @@ def main() -> int:
         binaries.insert(0, ("baseline_740efd8", baseline_bin))
     # Bump the baseline version label for parse_speed's legacy regex.
     parse_version = {"current": "current", "baseline_740efd8": "baseline"}
+    if baseline_bin and memory_mib:
+        baseline_bytes = int(window) * BASELINE_HOST_ARRAYS * BYTES_PER_OFFSET
+        budget_bytes = memory_mib * 1024 * 1024
+        if baseline_bytes > budget_bytes * 0.9:
+            print(f"warning: legacy baseline needs {baseline_bytes / 1e9:.2f} GB for five "
+                  f"host arrays at window={window}, but the device has {memory_mib} MiB; "
+                  f"use --window auto or a smaller explicit window", file=sys.stderr)
     rows = []
     for algo in algos:
         for label, binary in binaries:
             rows.extend(bench_version(label, parse_version[label], binary, algo, args.seconds,
-                                      args.runs, repo, env))
+                                      args.runs, repo, env, window))
 
     keygen = []
     if not args.skip_keygen:
@@ -229,10 +281,12 @@ def main() -> int:
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "repo_commit": capture(["git", "rev-parse", "HEAD"]),
         "baseline_commit": BASELINE_COMMIT,
-        "parameters": {"pattern": PATTERN, "base_time": BASE_TIME, "window": WINDOW,
+        "parameters": {"pattern": PATTERN, "base_time": BASE_TIME, "window": window,
+                       "window_requested": args.window,
                        "thread_per_block": TPB, "seconds": args.seconds, "runs": args.runs},
         "host": {"platform": platform.platform(), "cpu": platform.processor(),
                  "nproc": os.cpu_count(), "gpu": gpu,
+                 "memory_total_mib": memory_mib,
                  "cuda": capture(["nvcc", "--version"]).splitlines()[-1] if capture(["nvcc", "--version"]) else ""},
         "runs": rows,
         "summary": summary,

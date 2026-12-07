@@ -7,7 +7,7 @@
 // $GPG_FILTER_BACKEND_DIR, <exe_dir>/backends and ./backends, then loaded with a private dynamic
 // loader handle and queried for the versioned `gpg_filter_backend_v1()` symbol.
 //
-// A plugin whose driver is absent (libcuda.so.1, libamdhip64.so, libvulkan.so.1, ...) fails to
+// A plugin whose driver is absent (libcuda.so.1, libvulkan.so.1, ...) fails to
 // load on that host; the failure is recorded per backend name and the host keeps running with
 // the remaining backends. STATIC_BACKENDS=1 instead links the modules into the binary (ENABLE_*).
 //
@@ -42,9 +42,9 @@ struct BackendEntry {
 int backend_rank(const std::string &name) {
     static const std::vector<std::string> order = [] {
 #if defined(__APPLE__)
-        return std::vector<std::string>{"metal", "cuda", "hip", "opencl", "vulkan"};
+        return std::vector<std::string>{"metal", "cuda", "vulkan"};
 #else
-        return std::vector<std::string>{"cuda", "hip", "metal", "opencl", "vulkan"};
+        return std::vector<std::string>{"cuda", "metal", "vulkan"};
 #endif
     }();
     for (size_t i = 0; i < order.size(); i++)
@@ -184,14 +184,8 @@ void ensure_loaded() {
 #if defined(ENABLE_CUDA) && ENABLE_CUDA
     register_static(gpg_filter_plugin_cuda());
 #endif
-#if defined(ENABLE_HIP) && ENABLE_HIP
-    register_static(gpg_filter_plugin_hip());
-#endif
 #if defined(ENABLE_METAL) && ENABLE_METAL
     register_static(gpg_filter_plugin_metal());
-#endif
-#if defined(ENABLE_OPENCL) && ENABLE_OPENCL
-    register_static(gpg_filter_plugin_opencl());
 #endif
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
     register_static(gpg_filter_plugin_vulkan());

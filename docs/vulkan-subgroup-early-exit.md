@@ -30,7 +30,7 @@ skip rounds 76–79 for a whole subgroup.
 - `GPG_VULKAN_SUBGROUP=0|1` is the explicit opt-in/ablation switch; default is off.
   `--dump-kernel` honors it.
 - The startup summary now reports the effective policy: Vulkan says
-  `OFF (subgroup opt-in)` unless the env switch is set, OpenCL says `OFF (no ballot)`.
+  `OFF (subgroup opt-in)` unless the env switch is set.
 - Tests: `vk_ed25519_subgroup_r75` compiles the subgroup GLSL to SPIR-V, executes it through the
   CPU shim with a one-lane `subgroupAll` model, and checks a `*bee*` negative case.
   `tests/mock/vulkan/vulkan.h` gained the minimal subgroup query stubs.

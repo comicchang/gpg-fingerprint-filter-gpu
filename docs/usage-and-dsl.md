@@ -15,7 +15,7 @@ Matched keys are verified on the CPU and written atomically (`O_EXCL` / `CREATE_
 | Flag | Description | Default |
 |---|---|---|
 | `-a, --algorithm <ALGO>` | Target key algorithm (case-insensitive, `-`/`_` ignored; `-a list` prints all 22) | `rsa` (`rsa4096`) |
-| `--backend <NAME>` | `auto`, `cuda`, `metal`, `opencl`, `hip` (`rocm`), `vulkan` (`vk`), or `cpu` | `auto` |
+| `--backend <NAME>` | `auto`, `cuda`, `metal`, `vulkan` (`vk`), or `cpu` | `auto` |
 | `-d, --device <IDS\|all>` | Comma-separated device ordinals (`0`, `0,1`) or `all` | `0` |
 | `-b, --base-time <TIME>` | Upper timestamp bound: `0`/`now`, UNIX epoch, or `YYYY-MM-DD` | `now` |
 | `-t, --time-offset <DUR>` | Max backward timestamp search window per key (`s`/`m`/`h`/`d`/`y` suffix) | `15552000` (`180d`) |

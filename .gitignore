@@ -24,7 +24,6 @@ __pycache__/
 cmake-build-*/
 tests/test_all
 tests/test_all.exe
-tests/hip_mock_check
 tests/vulkan_mock_check
 *.o
 *.d

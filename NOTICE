@@ -20,5 +20,5 @@ Runtime & Optional Dependencies (License Compatibility):
 - libgcrypt (LGPL-2.1-or-later), dynamically linked. MIT is compatible with
   LGPL-2.1-or-later dynamic linkage.
 - Optional GPU backend plugins are loaded dynamically at run time (CUDA/NVRTC,
-  ROCm/HIP, Apple Metal, OpenCL 1.2, Vulkan/SPIR-V) and rely only on system
+  Apple Metal, Vulkan/SPIR-V) and rely only on system
   vendor drivers/loaders present on the host.

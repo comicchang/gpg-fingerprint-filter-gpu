@@ -10,12 +10,10 @@ Only a **C++17 compiler** and **`libgcrypt`** development headers are required. 
 |---|---|
 | **Ubuntu / Debian** | `sudo apt install build-essential pkg-config libgcrypt20-dev` |
 | **Arch Linux** | `sudo pacman -S base-devel pkgconf libgcrypt` |
-| **macOS (Apple Silicon / Intel)** | `brew install libgcrypt pkg-config` + Xcode Command Line Tools (`Metal` and `OpenCL` ship with macOS; no `metallib` offline toolchain needed) |
+| **macOS (Apple Silicon / Intel)** | `brew install libgcrypt pkg-config` + Xcode Command Line Tools (`Metal` is bundled with macOS; no `metallib` offline toolchain needed) |
 | **Windows (MSYS2 MinGW64)** | `pacman -S mingw-w64-x86_64-{gcc,cmake,ninja,pkgconf,libgcrypt}` |
 | **Windows (MSVC + vcpkg)** | `vcpkg install libgcrypt:x64-windows` + CMake `-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake` (keep executable and `backends/` on an ASCII path) |
 | **NVIDIA CUDA (optional)** | CUDA Toolkit (`libcuda` + `libnvrtc`; CUDA 11.1+, CUDA 12.8+ for native Blackwell `sm_120`, older toolkits auto-fallback to PTX) |
-| **AMD ROCm / HIP (optional)** | ROCm (`/opt/rocm` or `ROCM_PATH`) with `libamdhip64` + `libhiprtc`, plus access to `/dev/kfd` and `/dev/dri` |
-| **OpenCL 1.2 (optional)** | Built-in on macOS; `ocl-icd-opencl-dev` + vendor ICD on Linux |
 | **Vulkan 1.1 Compute (optional)** | `libvulkan-dev` (or LunarG `VULKAN_SDK`) + `libshaderc-dev` or `glslang-tools` (`glslangValidator` on `PATH`) |
 
 ---
@@ -25,8 +23,8 @@ Only a **C++17 compiler** and **`libgcrypt`** development headers are required. 
 ```bash
 make -j            # Build thin host binary + all auto-detected GPU plugins under ./backends/
 make info          # Print detected SDKs, flags, and plugin targets
-make test          # Run pure-CPU verification suite (all 5 GPU dialects + CPU runner + dlopen ABI)
-make check         # Run make test + header-less HIP/Vulkan -Werror mock builds
+make test          # Run pure-CPU verification suite (all 3 GPU dialects + CPU runner + dlopen ABI)
+make check         # Run make test + Vulkan / ablation mock -Werror builds
 ```
 
 ### Plugin vs Static Build
@@ -37,7 +35,6 @@ By default, `./gpg-fingerprint-filter-gpu` links only `libgcrypt`, `pthread`, an
   ```bash
   make BACKEND=cpu
   make BACKEND=cuda CUDA_PATH=/usr/local/cuda
-  make BACKEND=hip  ROCM_PATH=/opt/rocm
   make BACKEND=vulkan
   ```
 - **Single static binary (no `backends/` directory)**:
@@ -56,7 +53,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-Plugin modules are emitted into `build/backends/` (`libgpg_backend_<name>.dylib`/`.so` on POSIX, `gpg_backend_<name>.dll` on Windows). Pass `-DGPG_STATIC_BACKENDS=ON` for a single static binary, or `-DENABLE_<BACKEND>=OFF` (`CUDA`, `HIP`, `METAL`, `OPENCL`, `VULKAN`) to disable specific plugins.
+Plugin modules are emitted into `build/backends/` (`libgpg_backend_<name>.dylib`/`.so` on POSIX, `gpg_backend_<name>.dll` on Windows). Pass `-DGPG_STATIC_BACKENDS=ON` for a single static binary, or `-DENABLE_<BACKEND>=OFF` (`CUDA`, `METAL`, `VULKAN`) to disable specific plugins.
 
 ---
 

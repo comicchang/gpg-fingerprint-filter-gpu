@@ -15,10 +15,6 @@ const char *gpu_backend_name(GpuBackendKind backend) {
     switch (backend) {
     case GpuBackendKind::Metal:
         return "metal";
-    case GpuBackendKind::OpenCl:
-        return "opencl";
-    case GpuBackendKind::Hip:
-        return "hip";
     case GpuBackendKind::Vulkan:
         return "vulkan";
     case GpuBackendKind::Cuda:
@@ -36,14 +32,10 @@ GpuBackendKind gpu_backend_from_name(const std::string &name) {
         return GpuBackendKind::Cuda;
     if (lo == "metal")
         return GpuBackendKind::Metal;
-    if (lo == "opencl" || lo == "cl")
-        return GpuBackendKind::OpenCl;
-    if (lo == "hip" || lo == "rocm")
-        return GpuBackendKind::Hip;
     if (lo == "vulkan" || lo == "vk")
         return GpuBackendKind::Vulkan;
     throw std::runtime_error("unknown GPU backend '" + name +
-                             "' (expected cuda, metal, opencl, hip/rocm, or vulkan/vk)");
+                             "' (expected cuda, metal, or vulkan/vk)");
 }
 
 namespace {
@@ -893,22 +885,19 @@ static bool all_clauses_have_h4_guard(const std::vector<ClauseCode> &codes) {
     return true;
 }
 
-// Per-dialect table. Everything that differs between the five kernel languages lives here: the
+// Per-dialect table. Everything that differs between the three kernel languages lives here: the
 // helper-function qualifier, the 64-bit literal suffix, the job/last-chunk/output access prefixes
 // and the handful of structural switches. The emitters below are written once and reach fields
-// through these prefixes, so there is no post-hoc source rewriting (the old opencl_deref_job
-// pass is gone).
+// through these prefixes, so there is no post-hoc source rewriting.
 struct KernelDialect {
     GpuBackendKind kind;
     const char *name;
     const char *device_qual; // qualifier for emitted helper functions ("" for GLSL 4.50)
     const char *u64_suffix;  // 64-bit literal suffix; empty in dialects without a u64 type
-    const char *job_prefix;  // CUDA/MSL/GLSL "job.", OpenCL C "job->"
-    const char *last_prefix; // "last.", "last->", or the direct SSBO path for GLSL
-    const char *out_prefix;  // "out->" (CUDA/MSL/OpenCL) or "out_buf." (GLSL SSBO)
+    const char *job_prefix;  // CUDA/MSL/GLSL "job."
+    const char *last_prefix; // "last." or the direct SSBO path for GLSL
+    const char *out_prefix;  // "out->" (CUDA/MSL) or "out_buf." (GLSL SSBO)
     bool metal;
-    bool opencl;
-    bool hip;
     bool vulkan;
     bool has_u64;           // 64-bit grid-stride counters (Vulkan is pure 32-bit)
     bool ballot;            // warp/SIMD-group-wide all() for the Round-75 early exit
@@ -922,17 +911,17 @@ struct KernelDialect {
     std::string u64lit(const std::string &n) const { return n + u64_suffix; }
 };
 
-// Explicit field assignment (no positional aggregate): 16 flags/strings are too easy to miscount.
+// Explicit field assignment (no positional aggregate): 14 flags/strings are too easy to miscount.
 KernelDialect make_dialect(GpuBackendKind kind) {
     KernelDialect d{};
     d.kind = kind;
     d.name = gpu_backend_name(kind);
     d.device_qual = "static inline";
-    d.u64_suffix = "UL";       // MSL/OpenCL have no `unsigned long long`
+    d.u64_suffix = "UL";       // MSL has no `unsigned long long`
     d.job_prefix = "job.";
     d.last_prefix = "last.";
     d.out_prefix = "out->";
-    d.metal = d.opencl = d.hip = d.vulkan = false;
+    d.metal = d.vulkan = false;
     d.has_u64 = true;
     d.ballot = false;
     d.flat_sha256_words = false;
@@ -945,20 +934,9 @@ KernelDialect make_dialect(GpuBackendKind kind) {
         d.ballot = true;
         d.cuda_ptx = true;
         break;
-    case GpuBackendKind::Hip:
-        d.hip = true;
-        d.device_qual = "__device__ __forceinline__";
-        d.u64_suffix = "ULL";
-        d.ballot = true;
-        break;
     case GpuBackendKind::Metal:
         d.metal = true;
         d.ballot = true;
-        break;
-    case GpuBackendKind::OpenCl:
-        d.opencl = true;
-        d.job_prefix = "job->";
-        d.last_prefix = "last->";
         break;
     case GpuBackendKind::Vulkan:
         d.vulkan = true;
@@ -976,17 +954,11 @@ KernelDialect make_dialect(GpuBackendKind kind) {
 
 const KernelDialect &dialect_of(GpuBackendKind backend) {
     static const KernelDialect cuda = make_dialect(GpuBackendKind::Cuda);
-    static const KernelDialect hip = make_dialect(GpuBackendKind::Hip);
     static const KernelDialect metal = make_dialect(GpuBackendKind::Metal);
-    static const KernelDialect opencl = make_dialect(GpuBackendKind::OpenCl);
     static const KernelDialect vulkan = make_dialect(GpuBackendKind::Vulkan);
     switch (backend) {
-    case GpuBackendKind::Hip:
-        return hip;
     case GpuBackendKind::Metal:
         return metal;
-    case GpuBackendKind::OpenCl:
-        return opencl;
     case GpuBackendKind::Vulkan:
         return vulkan;
     case GpuBackendKind::Cuda:
@@ -1342,14 +1314,12 @@ std::string load_pattern_file(const std::string &path) {
 // __funnelshift/ptx), address-space qualifiers, atomics and grid-stride counters differ. The
 // 1-way structure matches the proven CUDA SHA-256 kernel (temporal-hash workloads do not
 // benefit from 2-way ILP here), and tests/test_all.cpp executes every dialect against
-// libgcrypt ground truth. OpenCL kernels receive the job through a `__global const` pointer
-// (safer across quirky OpenCL drivers than `__constant`, whose size limit is not guaranteed);
-// Vulkan receives it through an std430 storage buffer with a flat `u32 w[768]` layout.
+// libgcrypt ground truth. Vulkan receives the job through an std430 storage buffer with a flat
+// `u32 w[768]` layout.
 static std::string generate_sha256_fused_kernel(const KernelDialect &d,
                                                 const CompiledPattern &compiled,
                                                 uint32_t n_chunk) {
     const bool metal = d.metal;
-    const bool opencl = d.opencl;
     const bool vulkan = d.vulkan;
     std::ostringstream ss;
     if (metal) {
@@ -1417,65 +1387,6 @@ static inline u32 sha256_small_sigma1(u32 x) {
     return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
 }
 )MSL";
-    } else if (opencl) {
-        ss << R"CL(
-typedef uint u32;
-typedef ulong u64;
-
-// OpenCL C is C99: named struct tags need `struct` unless typedef'd up front.
-typedef struct MatchBuffer MatchBuffer;
-typedef struct KernelJobArgs KernelJobArgs;
-
-#define MAX_MATCHES 64u
-
-#define SHA256_IV0 0x6A09E667u
-#define SHA256_IV1 0xBB67AE85u
-#define SHA256_IV2 0x3C6EF372u
-#define SHA256_IV3 0xA54FF53Au
-#define SHA256_IV4 0x510E527Fu
-#define SHA256_IV5 0x9B05688Cu
-#define SHA256_IV6 0x1F83D9ABu
-#define SHA256_IV7 0x5BE0CD19u
-
-struct MatchBuffer {
-    u32 count;
-    u32 offsets[MAX_MATCHES];
-};
-
-// Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
-struct KernelJobArgs {
-    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
-    u32 w[48][16];   // big-endian words of up to 48 padded 64-byte message blocks
-};
-
-static inline u32 rotr32(u32 x, u32 n) {
-    return rotate(x, 32u - n);
-}
-
-static inline u32 sha256_ch(u32 x, u32 y, u32 z) {
-    return z ^ (x & (y ^ z));
-}
-
-static inline u32 sha256_maj(u32 x, u32 y, u32 z) {
-    return (x & y) | (x & z) | (y & z);
-}
-
-static inline u32 sha256_big_sigma0(u32 x) {
-    return rotr32(x, 2) ^ rotr32(x, 13) ^ rotr32(x, 22);
-}
-
-static inline u32 sha256_big_sigma1(u32 x) {
-    return rotr32(x, 6) ^ rotr32(x, 11) ^ rotr32(x, 25);
-}
-
-static inline u32 sha256_small_sigma0(u32 x) {
-    return rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3);
-}
-
-static inline u32 sha256_small_sigma1(u32 x) {
-    return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
-}
-)CL";
     } else if (vulkan) {
         ss << R"GLSL(
 #version 450
@@ -1540,8 +1451,8 @@ u32 sha256_small_sigma1(u32 x) {
 }
 )GLSL";
     } else {
-        // CUDA and HIP share this SHA-256 prologue: the path uses no PTX (rotate is a shift pair,
-        // CH/MAJ are plain bitwise logic), so hiprtc compiles it unchanged.
+        // CUDA SHA-256 prologue: the path uses no PTX (rotate is a shift pair,
+        // CH/MAJ are plain bitwise logic).
         ss << R"CUDA(
 typedef unsigned int u32;
 typedef unsigned long long u64;
@@ -1603,11 +1514,7 @@ __device__ __forceinline__ u32 sha256_small_sigma1(u32 x) {
 // chaining state st[0..7]: st += working, exactly as SHA-256's feed-forward prescribes, so
 // consecutive calls chain across blocks.
 )K";
-    if (opencl) {
-        // OpenCL C is C99: no references and no C++ `constexpr`.
-        ss << "static inline void sha256_compress(u32 *st, u32 *w) {\n";
-        ss << "    const u32 SHA256_K[64] = {\n";
-    } else if (vulkan) {
+    if (vulkan) {
         // GLSL 4.50: inout array parameters and array constructors instead of brace init.
         ss << "void sha256_compress(inout u32 st[8], inout u32 w[16]) {\n";
         ss << "    const u32 SHA256_K[64] = u32[64](\n";
@@ -1698,16 +1605,6 @@ static inline void record_match(device MatchBuffer *out, u32 offset) {
     }
 }
 )MSL";
-    } else if (opencl) {
-        ss << R"CL(
-static inline void record_match(__global MatchBuffer *out, u32 offset) {
-    // OpenCL 1.2 atomics are enough: the ring buffer needs no 2.0 atomics/fences.
-    u32 slot = atomic_inc(&out->count);
-    if (slot < MAX_MATCHES) {
-        out->offsets[slot] = offset;
-    }
-}
-)CL";
     } else if (vulkan) {
         ss << R"GLSL(
 void record_match(u32 offset) {
@@ -1744,15 +1641,6 @@ kernel void sha256_vanity_fused(constant const KernelJobArgs &job [[buffer(0)]],
     const u64 tid = (u64)gid;
     const u64 stride = (u64)gstride;
 )MSL";
-    } else if (opencl) {
-        ss << R"CL(
-__kernel void sha256_vanity_fused(__global const KernelJobArgs *job,
-                                  u32 base_time,
-                                  u32 total_offsets,
-                                  __global MatchBuffer *out) {
-    const u64 tid = (u64)get_global_id(0);
-    const u64 stride = (u64)get_global_size(0);
-)CL";
     } else if (vulkan) {
         ss << R"GLSL(
 void main() {
@@ -1878,7 +1766,7 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
 
 // Metal's clang front end does not honor CUDA's `#pragma unroll` spelling. Without full
 // unrolling, the rolling wA/wB arrays stay in thread-local memory and the schedule becomes a
-// dynamic-index loop, which measured ~4.7x slower than OpenCL on M4 Pro.
+// dynamic-index loop, which measured ~4.7x slower than the full-unroll path on M4 Pro.
 static std::string rewrite_metal_unroll(std::string source) {
     const std::string cuda_pragma = "#pragma unroll";
     const std::string metal_pragma = "#pragma clang loop unroll(full)";
@@ -1906,16 +1794,13 @@ std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
 
     KernelDialect d = dialect_of(backend);
     const bool metal = d.metal;
-    const bool opencl = d.opencl;
-    const bool hip = d.hip;
     const bool vulkan = d.vulkan;
     // Vulkan only has a subgroup ballot when the device advertises BASIC subgroup ops and the
     // caller explicitly enables it; otherwise keep the portable full-80-round kernel.
     if (vulkan && vulkan_subgroup)
         d.ballot = true;
     // 64-bit literal suffix: MSL has no `unsigned long long` (`ulong` is the 64-bit type);
-    // OpenCL C has no `unsigned long long` either (only `long`/`ulong`); GLSL has no 64-bit
-    // arithmetic at all, hence the pure 32-bit loop.
+    // GLSL has no 64-bit arithmetic at all, hence the pure 32-bit loop.
     const std::string U = d.u64_suffix;
     const uint32_t n_extra = n_chunk - 1;
     std::ostringstream ss;
@@ -1980,123 +1865,6 @@ struct ExtraChunkArgs {
 struct KernelJobArgs {
     Chunk0Args c0;
 )MSL";
-    } else if (opencl) {
-        ss << R"CL(
-typedef uint u32;
-typedef ulong u64;
-
-// OpenCL C is C99: named struct tags need `struct` unless typedef'd up front.
-typedef struct MatchBuffer MatchBuffer;
-typedef struct Chunk0Args Chunk0Args;
-typedef struct ExtraChunkArgs ExtraChunkArgs;
-typedef struct KernelJobArgs KernelJobArgs;
-
-static inline u32 rotl32(u32 x, u32 n) {
-    return rotate(x, n);
-}
-
-// OpenCL C has no LOP3 intrinsic; these boolean forms fold to the same 3-input logic.
-static inline u32 lop3_ch(u32 b, u32 c, u32 d) {
-    return d ^ (b & (c ^ d));
-}
-
-static inline u32 lop3_xor3(u32 a, u32 b, u32 c) {
-    return a ^ b ^ c;
-}
-
-static inline u32 lop3_maj(u32 b, u32 c, u32 d) {
-    return (b & c) | (b & d) | (c & d);
-}
-
-#define SHA1_K0 0x5A827999u
-#define SHA1_K1 0x6ED9EBA1u
-#define SHA1_K2 0x8F1BBCDCu
-#define SHA1_K3 0xCA62C1D6u
-#define SHA1_IV0 0x67452301u
-#define SHA1_IV1 0xEFCDAB89u
-#define SHA1_IV2 0x98BADCFEu
-#define SHA1_IV3 0x10325476u
-#define SHA1_IV4 0xC3D2E1F0u
-#define MAX_MATCHES 64u
-
-struct MatchBuffer {
-    u32 count;
-    u32 offsets[MAX_MATCHES];
-};
-
-struct Chunk0Args {
-    u32 a1, b1, c1, d1, e1;
-    u32 wk_2_15[14];
-    u32 wbase_16_40[25];
-};
-
-struct ExtraChunkArgs {
-    u32 wk[80];
-};
-
-// Must stay layout-identical to the `c0 + extra[]` prefix of Sha1KeyPrecomp.
-struct KernelJobArgs {
-    Chunk0Args c0;
-)CL";
-    } else if (hip) {
-        // HIP/ROCm dialect: same kernel structure as CUDA, but no NVIDIA PTX. Clang lowers the
-        // plain shifts to v_lshlrev_b32/v_alignbit_b32 and the bitwise forms to v_lop3_32 on
-        // GCN/RDNA, so __funnelshift_l / lop3.b32 are unnecessary (and would not assemble).
-        ss << R"HIP(
-typedef unsigned int u32;
-typedef unsigned long long u64;
-
-__device__ __forceinline__ u32 rotl32(u32 x, u32 n) {
-    return (x << n) | (x >> (32u - n));
-}
-
-__device__ __forceinline__ u32 lop3_ch(u32 b, u32 c, u32 d) {
-    return (b & c) ^ (~b & d);
-}
-
-__device__ __forceinline__ u32 lop3_xor3(u32 a, u32 b, u32 c) {
-    return a ^ b ^ c;
-}
-
-__device__ __forceinline__ u32 lop3_maj(u32 b, u32 c, u32 d) {
-    return (b & c) | (b & d) | (c & d);
-}
-
-// HIP __all() is the portable wave-wide ballot: wave32 (RDNA) and wave64 (CDNA/GCN) alike.
-__device__ __forceinline__ bool warp_all(bool cond) {
-    return __all(cond);
-}
-
-static constexpr u32 SHA1_K0 = 0x5A827999u;
-static constexpr u32 SHA1_K1 = 0x6ED9EBA1u;
-static constexpr u32 SHA1_K2 = 0x8F1BBCDCu;
-static constexpr u32 SHA1_K3 = 0xCA62C1D6u;
-static constexpr u32 SHA1_IV0 = 0x67452301u;
-static constexpr u32 SHA1_IV1 = 0xEFCDAB89u;
-static constexpr u32 SHA1_IV2 = 0x98BADCFEu;
-static constexpr u32 SHA1_IV3 = 0x10325476u;
-static constexpr u32 SHA1_IV4 = 0xC3D2E1F0u;
-static constexpr u32 MAX_MATCHES = 64u;
-
-struct MatchBuffer {
-    u32 count;
-    u32 offsets[MAX_MATCHES];
-};
-
-struct Chunk0Args {
-    u32 a1, b1, c1, d1, e1;
-    u32 wk_2_15[14];
-    u32 wbase_16_40[25];
-};
-
-struct ExtraChunkArgs {
-    u32 wk[80];
-};
-
-// Must stay layout-identical to the `c0 + extra[]` prefix of Sha1KeyPrecomp.
-struct KernelJobArgs {
-    Chunk0Args c0;
-)HIP";
     } else if (vulkan) {
         ss << R"GLSL(
 #version 450
@@ -2299,24 +2067,6 @@ kernel void sha1_vanity_fused(constant const KernelJobArgs &job [[buffer(0)]],
     const u32 tid = gid;
     const u32 stride = gstride;
 )MSL";
-    } else if (opencl) {
-        ss << R"CL(
-static inline void record_match(__global MatchBuffer *out, u32 offset) {
-    u32 slot = atomic_inc(&out->count);
-    if (slot < MAX_MATCHES) {
-        out->offsets[slot] = offset;
-    }
-}
-
-// No Round-75 early exit: OpenCL 1.2 has no portable warp ballot (cl_khr_subgroups is
-// optional), so every work-item runs the full 80 rounds without divergence hazards.
-__kernel void sha1_vanity_fused(__global const KernelJobArgs *job,
-                                u32 base_time,
-                                u32 total_offsets,
-                                __global MatchBuffer *out) {
-    const u32 tid = get_global_id(0);
-    const u32 stride = get_global_size(0);
-)CL";
     } else if (vulkan) {
         ss << R"GLSL(
 void record_match(u32 offset) {
@@ -2355,7 +2105,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
     }
 
     // Field accessors: each dialect reaches the job / extra-chunk / output structs through its
-    // own prefix (CUDA/MSL/GLSL "job.", OpenCL C "job->"), so the body below is emitted once.
+    // own prefix (CUDA/MSL/GLSL "job."), so the body below is emitted once.
     auto c0f = [&](const std::string &field) { return d.job("c0." + field); };
     auto wbase = [&](int idx) { return d.job("c0.wbase_16_40[" + std::to_string(idx) + "]"); };
     auto wk2_15 = [&](const char *i) { return d.job("c0.wk_2_15[") + i + "]"; };
@@ -2447,12 +2197,6 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
     if (vulkan) {
         ss << "    // GLSL 4.50: pure 32-bit counters (no int64 extension); the loop tail breaks\n"
               "    // before offA += step could wrap around 2^32.\n";
-    } else if (opencl) {
-        ss << "    // Round loop_end up to a multiple of 64 (2 lanes * 32 work-items) so every work-item\n"
-              "    // takes the same number of iterations; no warp ballot/convergence primitive needed.\n";
-    } else if (hip) {
-        ss << "    // Round loop_end up to a multiple of 128 (2 offsets * 64-lane wavefront) so every lane\n"
-              "    // of a wave64 (CDNA/GCN) and of two wave32 (RDNA) stays converged for __all().\n";
     } else {
         ss << "    // Round loop_end up to a multiple of 64 (32 lanes * 2 ILP) so all 32 lanes of every\n"
               "    // warp/SIMD group stay converged on the final iteration (required for warp-wide\n"
@@ -2475,7 +2219,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         const u32 tB = hasB ? (base_time - offB) : tA;
 )GLSL";
     } else {
-        const std::string align = hip ? "127" : "63";
+        const std::string align = "63";
         ss << "\n    const u64 total64  = (u64)total_offsets;\n"
            << "    const u64 loop_end = (total64 + " << align << U << ") & ~" << align << U << ";\n"
            << "    const u64 step     = (u64)stride * 2" << U << ";\n"
@@ -2649,7 +2393,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         // Intermediate extra chunks (0 .. n_extra - 2): zero message schedule ops!
         if (n_extra > 1) {
 #if !GPG_UNROLL_EXTRA_CHUNKS
-            if (d.kind == GpuBackendKind::Cuda || d.kind == GpuBackendKind::Hip)
+            if (d.kind == GpuBackendKind::Cuda)
                 ss << "        #pragma unroll 1\n";
             else
                 ss << "        #pragma unroll\n";
@@ -2689,11 +2433,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         // Final chunk (extra[n_extra - 1]) with optional Round-75 Early-Exit!
         ss << "        {\n";
         const std::string last_index = std::to_string(n_extra - 1);
-        if (opencl) {
-            // C99 has no references: an address-space-qualified pointer is the only alias.
-            ss << "            __global const ExtraChunkArgs *last = &" << d.job("extra[")
-               << last_index << "];\n";
-        } else if (!d.inline_last_extra) {
+        if (!d.inline_last_extra) {
             ss << "            " << (metal ? "const constant ExtraChunkArgs" : "const ExtraChunkArgs")
                << " &last = " << d.job("extra[" + last_index + "]") << ";\n";
         }

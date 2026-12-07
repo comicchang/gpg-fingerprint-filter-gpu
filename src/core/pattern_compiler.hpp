@@ -13,14 +13,12 @@
 enum class GpuBackendKind {
     Cuda,
     Metal,
-    OpenCl,
-    Hip,    // AMD ROCm/HIP: CUDA-shaped kernel without PTX, wave-wide __all() pruning
     Vulkan, // GLSL 4.50 compute: std430 buffers + push constants, pure 32-bit grid-stride loop
 };
 
-// "cuda" / "metal" / "opencl" / "hip" / "vulkan"
+// "cuda" / "metal" / "vulkan"
 const char *gpu_backend_name(GpuBackendKind backend);
-// Accepts the canonical names plus the aliases "rocm" (hip), "cl" (opencl) and "vk" (vulkan).
+// Accepts the canonical names plus the alias "vk" (vulkan).
 GpuBackendKind gpu_backend_from_name(const std::string &name); // throws std::runtime_error
 
 // Compile-time kernel ablation macros (override via CXXFLAGS="-D..." for A/B benchmarks):
@@ -119,7 +117,7 @@ std::string load_pattern_file(const std::string &path);
 
 // Maximum SHA-256 fingerprint preimage size. 48 blocks (3072 bytes) covers the largest
 // OpenPGP PQC subkey preimages (ML-DSA-87 is ~42 blocks) while keeping the by-value
-// CUDA/HIP kernel argument below the 4 KiB parameter limit.
+// CUDA kernel argument below the 4 KiB parameter limit.
 inline constexpr uint32_t kMaxSha256Blocks = 48;
 
 // Padded SHA-256 search job for one fingerprint preimage (by-value kernel argument).
@@ -145,9 +143,7 @@ Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet);
 
 // Emits the SWAR pattern predicates (check_h4 / check_full) in the requested kernel dialect:
 //   CUDA  : __device__ __forceinline__
-//   HIP   : __device__ __forceinline__ (same GNU-style qualifiers as CUDA)
 //   Metal : static inline (MSL, uses metal_stdlib / `using namespace metal;` at kernel scope)
-//   OpenCL: static inline (OpenCL C, C99 linkage rules)
 //   Vulkan: plain functions (GLSL 4.50 has no linkage qualifiers and no (void) casts)
 std::string generate_match_functions(GpuBackendKind backend, const CompiledPattern &compiled);
 
@@ -165,9 +161,7 @@ std::string generate_match_functions(GpuBackendKind backend, const CompiledPatte
 //   - 2-way ILP per thread (feeds Ampere sm_86 & Blackwell sm_120 dual/unified INT32 pipes)
 //   - Precomputed Chunk 0 Round 0 + GF(2) Wbase[16..40] + constant extra-chunk WK[0..79]
 //   - CUDA: inline PTX LOP3.B32 & funnel-shift SHF; Metal: MSL rotate() + boolean logic
-//   - HIP: no PTX; plain shift/bitwise forms that clang lowers to v_lshlrev_b32/v_alignbit_b32
-//     and v_lop3_32, with `loop_end` rounded to 128 so wave32 and wave64 stay converged
-//   - Automatic Round-75 Early-Exit with warp __all_sync / __all / simd_all pruning when
+//   - Vulkan: GLSL 4.50, explicit unrolled rounds, subgroup ballot only when opted in
 //     can_early_exit_r75 == true
 //   - SHA-256: 1..kMaxSha256Blocks padded blocks with chaining state carried across them,
 //     static 64 rounds per block, candidate timestamp split across W1/W2 of block 0

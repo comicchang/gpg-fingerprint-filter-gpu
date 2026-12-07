@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22d3ee.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-38bdf8.svg" alt="C++17">
   <img src="https://img.shields.io/badge/OpenPGP-v4%20%7C%20LibrePGP%20v5%20%7C%20RFC%209580%20v6-a78bfa.svg" alt="OpenPGP v4/v5/v6">
-  <img src="https://img.shields.io/badge/Backends-CUDA%20%7C%20ROCm%20%7C%20Metal%20%7C%20OpenCL%20%7C%20Vulkan%20%7C%20CPU-34d399.svg" alt="6 Backends">
+  <img src="https://img.shields.io/badge/Backends-CUDA%20%7C%20Vulkan%20%7C%20Metal%20%7C%20CPU-34d399.svg" alt="4 Backends">
   <a href="https://github.com/comicchang/gpg-fingerprint-filter-gpu/pkgs/container/gpg-fingerprint-filter-gpu"><img src="https://img.shields.io/badge/Docker-GHCR%20CUDA%2012.8-fbbf24.svg" alt="Docker GHCR"></a>
 </p>
 
@@ -33,14 +33,12 @@ High-throughput **OpenPGP v4**, **LibrePGP v5**, and **OpenPGP v6 (RFC 9580)** v
 
 ## Algorithms & Backends
 
-### 6 Runtime-Selectable Compute Backends (`--backend`)
+### 4 Runtime-Selectable Compute Backends (`--backend`)
 
 | Backend | Hardware Target | Runtime JIT Compiler | Key Kernel Optimizations |
 |---|---|---|---|
 | 🟢 **`cuda`** | NVIDIA GPUs (`sm_75` Turing → `sm_120` Blackwell) | `libnvrtc` (CUBIN / PTX) | Inline PTX `lop3.b32` + funnel shift + `__all_sync` Round-75 prune |
-| 🔴 **`hip`** (`rocm`) | AMD RDNA / CDNA GPUs (ROCm) | `libhiprtc` | `v_alignbit_b32` / `v_lop3_b32` + wave32/wave64 `__all` prune |
 | 🍎 **`metal`** | Apple Silicon Macs (`M1` → `M4` series) | Metal `newLibraryWithSource:` | `constant` cache broadcast + `#pragma clang loop unroll(full)` + `simd_all` |
-| 🔵 **`opencl`** | Cross-vendor OpenCL 1.2 GPUs (Intel / AMD / NVIDIA / Apple) | `clBuildProgram` | `rotate()` + 2-way ILP + GF(2) precomputed schedules |
 | 🟣 **`vulkan`** (`vk`) | Cross-platform Vulkan 1.1 Compute ICDs | GLSL 4.50 → SPIR-V (`shaderc` / `glslangValidator`) | Pure 32-bit `std430` + 8-byte push constants; subgroup `subgroupAll` Round-75 exit when BASIC+VOTE, full 80 rounds fallback |
 | ⚙️ **`cpu`** | Any x86_64 / ARM64 host (always built-in) | Native C++17 `std::thread` | GF(2) precomp + SWAR matcher (works with zero GPU drivers) |
 
@@ -55,12 +53,38 @@ High-throughput **OpenPGP v4**, **LibrePGP v5**, and **OpenPGP v6 (RFC 9580)** v
 | **LibrePGP v5** | 64-hex SHA-256 | `ed448` (primary), `cv448` / `x448` (encryption subkey with `--primary-key`) | `2` × SHA-256 |
 | **OpenPGP v6** (RFC 9580) | 64-hex SHA-256 | `ed25519-v6` (primary), `x25519-v6` (encryption subkey with `--primary-key`) | `1` × SHA-256 |
 
+### Algorithm Security & Defaults (2026-12)
+
+**No public cryptanalytic break of RSA/ECC was demonstrated in 2026-12.** The news cycle is a
+**post-quantum migration signal**, not a practical break; keep these four layers separate:
+
+- **Classical strength (unchanged):** Ed25519/Cv25519 ≈ 128-bit, RSA-2048 ≈ 112-bit,
+  RSA-3072/NIST P-256 ≈ 128-bit, NIST P-384 ≈ 192-bit, Ed448 ≈ 224-bit.
+- **Policy signal:** on 2026-12-02 the NSA advised an immediate PQC transition, and the
+  ONCD/NSA/CISA joint statement cited AI-assisted findings without an immediate widespread
+  threat. Filippo Valsorda reads the language as a downgrade signal for 256-bit ECC/EdDSA.
+  [NSA advisory](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) ·
+  [CISA joint statement](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities) ·
+  [Valsorda analysis](https://words.filippo.io/nsa-advisory/)
+- **Post-quantum:** Ed25519/X25519 are **not** PQ-safe. OpenPGP PQ (`ML-KEM-768+X25519`,
+  `ML-DSA+Ed25519`, SLH-DSA) is still draft and GnuPG/Sequoia interoperability is unsettled;
+  this tool does not generate PQ keys.
+- **New-key policy:** under this advisory, treat newly generated 256-bit-curve keys (including
+  Ed25519/X25519) as having a **shorter policy lifetime**, not as cryptographically broken. If
+  your policy requires a larger classical margin, evaluate NIST P-384/Ed448 or a planned PQ
+  migration.
+- **This tool's default:** `-a` defaults to **`rsa` (v4 RSA-2048, 5 SHA-1 chunks)**. The v6
+  `ed25519-v6`/`x25519-v6` options use a modern SHA-256 packet but the *same* Curve25519
+  strength — they do not add PQ security. A vanity search proves throughput, not key strength.
+
+Full evidence and OpenPGP PQC readiness: [`docs/research-2026-12-gpu-search-pqc.md`](docs/research-2026-12-gpu-search-pqc.md).
+
 ---
 
 ## Performance & Hashrate
 
-- **Measured Hardware Baselines (`★`)**: Timed across all 22 algorithms on **NVIDIA Tesla T4 (`6.51–6.85 GH/s` Ed25519, `3.40–3.64 GH/s` Cv25519 — 1.92× to 2.44× faster than legacy two-stage CUDA while eliminating ~40 GB of intermediate VRAM)**, plus an **AC-powered Apple M4 Pro MacBook Pro** (16-core Metal, OpenCL, 12-thread CPU: `3.59 GH/s` sustained AC median / `3.77 GH/s` cold ABBA on Metal Ed25519, `3.49 GH/s` OpenCL, `101.3 MH/s` CPU).
-- **Per-backend ETA**: Metal / CUDA / ROCm tables in **[`bench/README.md` §4](bench/README.md#4-cross-hardware-eta-x16-and-exact-16-hex)**; each percentage is relative to that backend's measured anchor.
+- **Measured Hardware Baselines (`★`)**: Timed across all 22 algorithms on **NVIDIA Tesla T4 (`6.51–6.85 GH/s` Ed25519, `3.40–3.64 GH/s` Cv25519 — 1.92× to 2.44× faster than legacy two-stage CUDA while eliminating ~40 GB of intermediate VRAM)**, plus an **AC-powered Apple M4 Pro MacBook Pro** (16-core Metal and 12-thread CPU: `3.59 GH/s` sustained AC median / `3.77 GH/s` cold ABBA on Metal Ed25519, `101.3 MH/s` CPU).
+- **Per-backend ETA**: Metal / CUDA tables in **[`bench/README.md` §4](bench/README.md#4-cross-hardware-eta-x16-and-exact-16-hex)**; each percentage is relative to that backend's measured anchor.
 - **Experiment & Ablation Records**: Raw JSON logs (`bench/results/`), methodology, and 22-algorithm tables live in **[`bench/README.md`](bench/README.md)**.
 
 ---
@@ -70,7 +94,7 @@ High-throughput **OpenPGP v4**, **LibrePGP v5**, and **OpenPGP v6 (RFC 9580)** v
 Baseline vanity definition: **$N$ identical hex digits** (`x{N}` in the Pattern DSL, i.e., any one character in `0-9a-f` repeated $N$ times: `0{N}|1{N}|...|f{N}`). Because 16 choices out of $16^N$ qualify, the expected work is **$E[H] = 16^{N-1} = 2^{4(N-1)}$ hashes** (50% median chance at $0.693 \times E[T]$).
 
 <p align="center">
-  <img src="docs/assets/backend-eta-ladders.svg" alt="16-hex vanity ETA by backend: Metal, CUDA, ROCm" width="100%">
+  <img src="docs/assets/backend-eta-ladders.svg" alt="16-hex vanity ETA by backend: Metal, CUDA" width="100%">
 </p>
 
 | Pattern | Difficulty (`E[H]`) |
@@ -119,7 +143,7 @@ gpg-fingerprint-filter-gpu/
 ├── src/
 │   ├── main.cpp              # CLI entry point & async pipeline coordinator
 │   ├── core/                 # OpenPGP v4/v5/v6 packets, fast_25519, GF(2) precomp & KernelDialect
-│   └── backends/             # GpuDeviceRunner contract, dlopen registry & 6 compute runners
+│   └── backends/             # GpuDeviceRunner contract, dlopen registry & 4 compute runners
 ├── scripts/                  # Batch generation & legacy key-renaming shell helpers
 ├── tests/                    # Pure-CPU dialect simulators, plugin loader tests & SDK mock headers
 ├── bench/                    # ABBA benchmark runner, Colab notebook & raw JSON measurements

@@ -52,7 +52,7 @@ struct Config {
     std::string algorithm = "rsa";
     std::string primary_key_file;      // x25519-v6: v6 Ed25519 primary to graft matched subkeys onto
     std::string device_spec = "0";
-    std::string backend = "auto";      // auto | cuda | metal | opencl | cpu (runtime selection)
+    std::string backend = "auto";      // auto | cuda | metal | vulkan | cpu (runtime selection)
     uint32_t base_time = 0;            // 0 = current time
     uint32_t time_offset = 15552000u;  // 180 days default
     uint32_t thread_per_block = 256u;  // optimal for 2-way ILP on Ampere/Ada/Blackwell & Apple GPUs
@@ -292,10 +292,10 @@ void print_help() {
     printf("  -m, --batch-mode [Y/N]        Continue after match (shorthand for -n 0) [default: N]\n");
     printf("  -d, --device <IDS|all>        Device id(s) of the selected backend, e.g. '0', '0,1', 'all' [default: 0]\n");
     printf("  -w, --thread-per-block <N>    Threads per block/threadgroup (multiple of 32, 32..1024) [default: 256]\n");
-    printf("      --backend <auto|cuda|metal|opencl|hip|vulkan|cpu>\n");
-    printf("                                Runtime backend; 'hip'/'rocm' selects AMD ROCm,\n");
-    printf("                                'vulkan'/'vk' selects Vulkan compute; 'auto' probes\n");
-    printf("                                built-in and hot-loaded backends [default: auto]\n");
+    printf("      --backend <auto|cuda|metal|vulkan|cpu>\n");
+    printf("                                Runtime backend; 'vulkan'/'vk' selects Vulkan compute;\n");
+    printf("                                'auto' probes built-in and hot-loaded backends\n");
+    printf("                                [default: auto]\n");
     printf("      --device-info             List devices of every available backend (or --backend X) and exit\n");
     printf("                                (unloadable plugins and their driver errors are reported too)\n");
     printf("      --list-algorithms         Print the supported algorithm table and exit\n");
@@ -520,7 +520,7 @@ static int run_search(const Config &conf) {
     uint32_t est_chunks = GPGKey::expected_hash_chunks(conf.algorithm);
     if (conf.dump_kernel) {
         if (cpu_dialect)
-            throw CliUsageError("--dump-kernel requires a GPU backend (cuda|metal|opencl|hip|vulkan); "
+            throw CliUsageError("--dump-kernel requires a GPU backend (cuda|metal|vulkan); "
                                 "the cpu backend has no kernel source");
         const char *sg = std::getenv("GPG_VULKAN_SUBGROUP");
         const bool dump_vk_subgroup = backend_kind == GpuBackendKind::Vulkan && sg && std::atoi(sg) != 0;
@@ -539,14 +539,12 @@ static int run_search(const Config &conf) {
            est_chunks > 1 ? "s" : "");
     const char *early_exit = !compiled.can_early_exit_r75
                                  ? "OFF"
-                                 : backend_kind == GpuBackendKind::OpenCl
-                                       ? "OFF (no ballot)"
-                                       : backend_kind == GpuBackendKind::Vulkan
-                                             ? (std::getenv("GPG_VULKAN_SUBGROUP") &&
-                                                        std::atoi(std::getenv("GPG_VULKAN_SUBGROUP")) != 0
-                                                    ? "ON (subgroup opt-in)"
-                                                    : "OFF (subgroup opt-in)")
-                                             : "ON";
+                                 : backend_kind == GpuBackendKind::Vulkan
+                                       ? (std::getenv("GPG_VULKAN_SUBGROUP") &&
+                                                  std::atoi(std::getenv("GPG_VULKAN_SUBGROUP")) != 0
+                                              ? "ON (subgroup opt-in)"
+                                              : "OFF (subgroup opt-in)")
+                                       : "ON";
     printf("Pattern   : %zu clause%s | Round-75 Early-Exit: %s | Distinct vars: %s\n",
            compiled.clauses.size(),
            compiled.clauses.size() > 1 ? "s" : "",
@@ -919,16 +917,13 @@ int main(int argc, char *argv[]) {
                 conf.dump_kernel = true;
             } else if (arg == "--backend") {
                 conf.backend = to_lower_ascii(value(arg));
-                if (conf.backend == "rocm")
-                    conf.backend = "hip"; // ROCm is the platform; hip is the backend name
                 if (conf.backend == "vk")
                     conf.backend = "vulkan"; // short alias
                 if (conf.backend != "auto" && conf.backend != "cuda" && conf.backend != "metal" &&
-                    conf.backend != "opencl" && conf.backend != "hip" &&
                     conf.backend != "vulkan" && conf.backend != "cpu")
                     throw CliUsageError(
-                        "--backend must be auto, cuda, metal, opencl, hip (rocm), vulkan (vk), or "
-                        "cpu (got '" + conf.backend + "')");
+                        "--backend must be auto, cuda, metal, vulkan (vk), or cpu (got '" +
+                        conf.backend + "')");
             } else if (arg == "--list-algorithms") {
                 reject_inline();
                 conf.list_algorithms = true;

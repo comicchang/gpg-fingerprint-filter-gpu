@@ -38,7 +38,7 @@ COPY --from=builder /src/gpg-fingerprint-filter-gpu /usr/local/bin/gpg-fingerpri
 COPY --from=builder /src/backends /usr/local/bin/backends
 
 LABEL org.opencontainers.image.title="gpg-fingerprint-filter-gpu" \
-      org.opencontainers.image.description="GPU-accelerated OpenPGP v4/v5/v6 vanity fingerprint generator (CUDA/HIP/Metal/OpenCL/Vulkan backends + portable CPU, runtime JIT)" \
+      org.opencontainers.image.description="GPU-accelerated OpenPGP v4/v5/v6 vanity fingerprint generator (CUDA/Vulkan/Metal backends + portable CPU, runtime JIT)" \
       org.opencontainers.image.source="https://github.com/comicchang/gpg-fingerprint-filter-gpu"
 
 ENV NVIDIA_VISIBLE_DEVICES=all \

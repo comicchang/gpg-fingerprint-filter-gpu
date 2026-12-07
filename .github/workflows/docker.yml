@@ -62,7 +62,7 @@ jobs:
             # The host is thin: libgcrypt only, never a GPU driver or JIT compiler.
             ldd /usr/local/bin/gpg-fingerprint-filter-gpu
             ldd /usr/local/bin/gpg-fingerprint-filter-gpu | grep -q "libgcrypt.so"
-            ! ldd /usr/local/bin/gpg-fingerprint-filter-gpu | grep -Eq "libnvrtc|libcuda|libamdhip64|libvulkan"
+            ! ldd /usr/local/bin/gpg-fingerprint-filter-gpu | grep -Eq "libnvrtc|libcuda|libvulkan"
             # The CUDA module is the only place libnvrtc/libcuda may appear. ldd reports cuda as
             # "not found" without a driver (expected in CI); fail only on a missing nvrtc.
             ldd /usr/local/bin/backends/libgpg_backend_cuda.so > /tmp/cuda-plugin.ldd 2>&1 || true

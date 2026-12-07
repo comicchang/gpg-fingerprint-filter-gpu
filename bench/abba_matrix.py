@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ABBA/cooldown benchmark for the local Metal/OpenCL/CPU backends.
+"""ABBA/cooldown benchmark for the local Metal/CPU backends.
 
 ABBA (A B B A) cancels linear thermal drift within each algorithm.  A and B may
 name different command-line variants; with no variants this measures A/A noise.

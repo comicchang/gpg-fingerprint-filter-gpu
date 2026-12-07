@@ -14,7 +14,7 @@ ML-DSA-87. Before adding any PQ algorithm, the job/kernel must stop assuming 1â€
 ## Design
 
 - `Sha256SearchJob` now holds `w[kMaxSha256Blocks][16]` with `kMaxSha256Blocks = 48`.
-  That is 4 + 48Ã—64 = **3076 bytes**, below the CUDA/HIP 4 KiB by-value kernel-argument limit.
+  That is 4 + 48Ã—64 = **3076 bytes**, below the CUDA 4 KiB by-value kernel-argument limit.
 - `build_sha256_search_block()` accepts 10..3063-byte preimages and computes
   `n_blocks = ceil((n + 9) / 64)`. It zeroes the creation-time field at offsets 6..9 and writes
   standard SHA-256 padding plus the 64-bit bit length into the last block.
@@ -39,7 +39,7 @@ ML-DSA-87. Before adding any PQ algorithm, the job/kernel must stop assuming 1â€
   showed ~6â€“9% loss when the loop was always present; after the split:
   - `ed25519-v6` (1 block): **1.18 GH/s** (restored baseline)
   - `ed448` (2 blocks): **555 MH/s** (within run-to-run noise of the prior 566 MH/s)
-- Tests cover CUDA/Metal/OpenCL/HIP/Vulkan source shapes; actual multi-block GPU execution is
+- Tests cover CUDA/Metal/Vulkan source shapes; actual multi-block GPU execution is
   only exercised through the Vulkan CPU shim here. Native GPU multi-block runs need a PQ packet
   builder or a synthetic GPU harness.
 
@@ -48,5 +48,5 @@ ML-DSA-87. Before adding any PQ algorithm, the job/kernel must stop assuming 1â€
 - No OpenPGP PQ packet builder yet. `gpg_helper.cpp` still builds normal v4/v5/v6 packets and
   uses a single `public_params[0]`; a PQ algorithm needs a real multi-field packet.
 - The cap is 48 blocks, chosen for ML-DSA-87 (~42) and the 4 KiB by-value limit. If a future
-  algorithm needs more, move CUDA/HIP to a device-buffer job instead of raising this blindly.
+  algorithm needs more, move CUDA to a device-buffer job instead of raising this blindly.
 - Do not treat this as "PQC support"; it is the hash-job prerequisite.

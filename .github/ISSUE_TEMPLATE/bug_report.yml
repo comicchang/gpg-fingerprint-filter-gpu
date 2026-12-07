@@ -9,8 +9,6 @@ body:
       options:
         - metal
         - cuda
-        - hip (ROCm)
-        - opencl
         - vulkan
         - cpu
         - build / test only

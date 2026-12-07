@@ -32,7 +32,7 @@ jobs:
       - name: Configure
         run: >-
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          -DENABLE_OPENCL=OFF -DENABLE_CUDA=OFF -DENABLE_HIP=OFF
+          -DENABLE_CUDA=OFF
           -DENABLE_METAL=OFF -DENABLE_VULKAN=OFF
 
       - name: Build

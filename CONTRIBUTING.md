@@ -5,7 +5,7 @@ Thank you for contributing to `gpg-fingerprint-filter-gpu`!
 ## Architecture & Module Boundaries
 
 - **Core Cryptography & Packets** (`src/core/gpg_helper.*`, `src/core/fast_25519.*`, `src/core/safe_stack.hpp`): Backend-agnostic key generation, RFC 4880 / LibrePGP v5 / RFC 9580 v6 packet serialization, and `GPGWorker`. Must never include GPU SDK headers.
-- **Precomputation & Pattern DSL** (`src/core/sha1_precomp.*`, `src/core/pattern_compiler.*`): Pattern AST, SWAR bitmask compilation, and data-driven `KernelDialect` emitter for all GPU backends (`Cuda`, `Hip`, `Metal`, `OpenCl`, `Vulkan`).
+- **Precomputation & Pattern DSL** (`src/core/sha1_precomp.*`, `src/core/pattern_compiler.*`): Pattern AST, SWAR bitmask compilation, and data-driven `KernelDialect` emitter for all GPU backends (`Cuda`, `Metal`, `Vulkan`).
 - **Modular Backend Runners** (`src/backends/gpu_runner.*`, `src/backends/*_runner.*`): Shared `prepare_search_job()` / `collect_matched_timestamps()` contract + `gpg_filter_backend_v1()` hot-loadable plugin ABI.
 - **Cross-Platform Layer** (`src/core/platform_compat.hpp`): Isolates POSIX vs Win32 APIs (`dlopen`/`LoadLibraryA`, `O_EXCL`/`CREATE_NEW`, signals, TTY).
 

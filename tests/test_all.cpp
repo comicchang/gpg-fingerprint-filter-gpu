@@ -84,7 +84,7 @@ std::array<uint32_t, 5> ref_sha1_words(const std::vector<uint8_t> &pkt, uint32_t
 
 // 1. Official RFC 8032 §7.1 (Ed25519) & RFC 7748 §6.1 (X25519) test vectors
 void test_rfc_25519_vectors() {
-    std::cout << "[1/12] Testing RFC 8032 (Ed25519) & RFC 7748 (X25519) vectors...\n";
+    std::cout << "[1/10] Testing RFC 8032 (Ed25519) & RFC 7748 (X25519) vectors...\n";
 
     // RFC 8032 §7.1 TEST 1
     {
@@ -146,7 +146,7 @@ void test_rfc_25519_vectors() {
 
 // 2. OpenPGP packet structure & Ed25519/Cv25519/NIST/Brainpool/ECDH GPGKey checks
 void test_gpg_packets() {
-    std::cout << "[2/12] Testing GPGKey packet serialization & lengths (all algorithms)...\n";
+    std::cout << "[2/10] Testing GPGKey packet serialization & lengths (all algorithms)...\n";
     // Verify case/separator-insensitive normalization & aliases
     check(GPGKey::normalize_algorithm("X25519") == "cv25519", "X25519 alias normalizes to cv25519");
     check(GPGKey::normalize_algorithm("Brainpool-P512") == "brainpoolp512r1", "Brainpool-P512 normalizes");
@@ -300,7 +300,7 @@ void test_gpg_packets() {
 
 // 3. SHA-1 padding boundary + GF(2) precomputation exactness across ALL chunk counts
 void test_sha1_precomp_equivalence() {
-    std::cout << "[3/12] Testing SHA-1 padding boundaries & GF(2) precomputation...\n";
+    std::cout << "[3/10] Testing SHA-1 padding boundaries & GF(2) precomputation...\n";
     const std::vector<size_t> test_lens = {54, 55, 56, 57, 59, 63, 64, 65, 85, 114, 150, 272, 400, 528};
     uint32_t rng = 0x12345678u;
     auto next_u32 = [&]() {
@@ -327,7 +327,7 @@ void test_sha1_precomp_equivalence() {
 
 // 4. Pattern DSL parser, error handling, and reference matching
 void test_pattern_dsl_and_errors() {
-    std::cout << "[4/12] Testing Pattern DSL parsing, error checks, and probability estimation...\n";
+    std::cout << "[4/10] Testing Pattern DSL parsing, error checks, and probability estimation...\n";
 
     // Invalid patterns must throw cleanly (no UB, no empty NVRTC source)
     const std::vector<std::string> bad_patterns = {
@@ -514,7 +514,7 @@ std::string strip_metal_include(const std::string &src) {
 
 // 4b. SHA-256 search-job builder must support 1..48 blocks and reject the 49th.
 void test_sha256_multiblock_builder() {
-    std::cout << "[4b/12] Verifying SHA-256 1..48-block job construction...\n";
+    std::cout << "[4b/10] Verifying SHA-256 1..48-block job construction...\n";
     const std::vector<size_t> sizes = {10, 47, 78, 119, 1216, 1984, 2624, 3063};
     for (size_t n : sizes) {
         std::vector<uint8_t> packet(n, 0x5Au);
@@ -567,7 +567,7 @@ void test_sha256_multiblock_builder() {
 // 5. Execute the generated CUDA kernels with CPU shims and compare their offsets
 // with libgcrypt fingerprints and the CPU pattern matcher.
 void test_generated_cuda_kernel_on_cpu() {
-    std::cout << "[5/12] Compiling & executing exact generated fused CUDA kernels on CPU...\n";
+    std::cout << "[5/10] Compiling & executing exact generated fused CUDA kernels on CPU...\n";
 
     struct Case {
         std::string name;
@@ -731,7 +731,7 @@ int main() {
 // 6. Metal MSL codegen: structural checks plus execution of the EXACT generated MSL kernel
 // through a CPU dialect shim, compared against libgcrypt/OpenPGP ground truth.
 void test_generated_metal_kernel_on_cpu() {
-    std::cout << "[6/12] Verifying & executing generated Metal MSL kernels on CPU...\n";
+    std::cout << "[6/10] Verifying & executing generated Metal MSL kernels on CPU...\n";
 
     struct Case {
         std::string name;
@@ -933,428 +933,11 @@ int main() {
     }
 }
 
-// 7. OpenCL C dialect: structural checks plus execution of the EXACT generated kernel through a
-// CPU shim that emulates the OpenCL built-ins, compared with libgcrypt/OpenPGP ground truth.
-void test_generated_opencl_kernel_on_cpu() {
-    std::cout << "[7/12] Verifying & executing generated OpenCL C kernels on CPU...\n";
-
-    struct Case {
-        std::string name;
-        std::string algo;
-        std::string pattern;
-        bool distinct;
-        uint32_t n_offsets;
-    };
-    const std::vector<Case> cases = {
-        {"ed25519_1chunk_r75", "ed25519", "x{3}|@asc(3)|@pal(4)", false, 4099},
-        {"cv25519_2chunk_r75", "cv25519", "x{3}|(xy){2}|ab.", false, 4099},
-        {"rsa2048_5chunk", "rsa2048", "x{3}|(xy){2}|^00*f$", false, 2051},
-        {"ed448_v5_2block", "ed448", "^0*0$|@pal(4)", false, 4099},
-        {"ed25519_v6_1block", "ed25519-v6", "^0*0$|[0-9]{4}", false, 4099},
-        {"x25519_v6_distinct", "x25519-v6", "^g1*g$|*bed*", true, 4097},
-    };
-
-    for (size_t ci = 0; ci < cases.size(); ci++) {
-        const auto &tc = cases[ci];
-        GPGKey key(tc.algo);
-        const auto fpr_pkt = key.load_fpr_hash_packet();
-        const bool sha256 = fpr_pkt[0] == 0x9A || fpr_pkt[0] == 0x9B;
-        const uint32_t chunks = sha256 ? GPGKey::expected_hash_chunks(tc.algo)
-                                       : sha1_padded_chunk_count(fpr_pkt.size());
-        const CompiledPattern pat = compile_pattern_spec(tc.pattern, {tc.distinct, sha256});
-        const std::string cl = generate_fused_kernel(GpuBackendKind::OpenCl, chunks, pat);
-
-        // ---- Dialect structure ----
-        check(has_substr(cl, "typedef uint u32;"), tc.name + " uses the OpenCL uint type");
-        check(has_substr(cl, "typedef ulong u64;"), tc.name + " uses the OpenCL 64-bit ulong");
-        check(has_substr(cl, "__kernel void ") &&
-                  has_substr(cl, std::string("__kernel void ") +
-                                      (sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused")),
-              tc.name + " emits an OpenCL __kernel entry point");
-        check(has_substr(cl, "__global const KernelJobArgs *job"),
-              tc.name + " passes the job in global memory (no __constant size limits)");
-        check(has_substr(cl, "__global MatchBuffer *out"),
-              tc.name + " writes matches through a global buffer");
-        check(has_substr(cl, "atomic_inc(&out->count)"),
-              tc.name + " uses the OpenCL 1.2 atomic_inc builtin (no 2.0 atomics)");
-        check(has_substr(cl, "get_global_id(0)") && has_substr(cl, "get_global_size(0)"),
-              tc.name + " uses OpenCL work-item builtins");
-        check(has_substr(cl, "static inline bool check_full("),
-              tc.name + " emits static inline SWAR predicates");
-        check(!has_substr(cl, "job."),
-              tc.name + " has no reference-style job access left (OpenCL C is C99)");
-        check(!has_substr(cl, "__device__") && !has_substr(cl, "__global__") &&
-                  !has_substr(cl, "__forceinline__") && !has_substr(cl, "blockIdx") &&
-                  !has_substr(cl, "threadIdx") && !has_substr(cl, "atomicAdd(") &&
-                  !has_substr(cl, "__funnelshift_l") && !has_substr(cl, "lop3.b32") &&
-                  !has_substr(cl, "__all_sync("),
-              tc.name + " contains no CUDA-only primitives");
-        check(!has_substr(cl, "metal_stdlib") && !has_substr(cl, "simd_all") &&
-                  !has_substr(cl, "atomic_uint") && !has_substr(cl, "[[buffer") &&
-                  !has_substr(cl, "atomic_fetch_add_explicit"),
-              tc.name + " contains no Metal-only primitives");
-        // OpenCL 1.2 has no portable warp ballot: the Round-75 early exit must never be emitted.
-        check(!has_substr(cl, "warp_all") && !has_substr(cl, "h4A_early") &&
-                  !has_substr(cl, "passA"),
-              tc.name + " omits the Round-75 early exit (no portable warp ballot in OpenCL 1.2)");
-        if (!sha256) {
-            check(has_substr(cl, "#define SHA1_K0 0x5A827999u"), tc.name + " defines SHA-1 constants");
-            check(has_substr(cl, "static inline u32 rotl32(u32 x, u32 n) {\n    return rotate(x, n);"),
-                  tc.name + " maps rotl32 to the OpenCL rotate() builtin");
-            check(has_substr(cl, "RND1_2(") && has_substr(cl, "EXPAND_W(wA"),
-                  tc.name + " keeps the 2-way ILP dual-lane rounds");
-            check(has_substr(cl, "job->c0.wbase_16_40["), tc.name + " keeps the GF(2) schedule");
-            check(has_substr(cl, "job->c0.wk_2_15["), tc.name + " uses precomputed Round 1..15 words");
-            if (chunks > 1) {
-                check(has_substr(cl, "job->extra[") && has_substr(cl, "last->wk["),
-                      tc.name + " walks extra chunks through global-memory pointers");
-            }
-        } else {
-            check(has_substr(cl, "#define SHA256_IV0 0x6A09E667u"),
-                  tc.name + " defines SHA-256 constants");
-            check(has_substr(cl, "static inline u32 rotr32(u32 x, u32 n) {\n    return rotate(x, 32u - n);"),
-                  tc.name + " maps rotr32 to the OpenCL rotate() builtin");
-            check(has_substr(cl, "const u32 SHA256_K[64] = {"),
-                  tc.name + " initializes K[] with C99 const (no constexpr)");
-            check(has_substr(cl, "sha256_compress(st, w)"), tc.name + " compresses by pointer");
-            check(has_substr(cl, "job->w[0][i]") && has_substr(cl, "job->n_blocks > 1u"),
-                  tc.name + " handles 1 or 2 padded SHA-256 blocks at run time");
-        }
-
-        // ---- Execution through a CPU dialect shim ----
-        const uint32_t base_time = 0x65010008u;
-        const std::vector<uint32_t> expected_offsets =
-            expected_offsets_for(key, fpr_pkt, sha256, pat, base_time, tc.n_offsets);
-        check(!expected_offsets.empty(), tc.name + " should have >= 1 expected hit in test window");
-
-        const std::string tag = std::to_string(platform_compat::process_id()) + "_" + std::to_string(ci);
-        const std::string cpp_path = "/tmp/test_opencl_kernel_" + tag + ".cpp";
-        const std::string bin_path = "/tmp/test_opencl_kernel_" + tag + ".bin";
-        const std::string job_path = "/tmp/test_opencl_job_" + tag + ".bin";
-        {
-            std::ofstream fout(cpp_path);
-            fout << R"CPP(
-#include <algorithm>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <vector>
-
-// OpenCL C built-ins emulated for the CPU shim.
-typedef unsigned int uint;
-#ifndef __linux__
-typedef unsigned long long ulong;
-#endif
-#define __kernel
-#define __global
-#define __constant
-#define constant
-
-inline uint rotate(uint x, uint n) { n &= 31u; return n == 0u ? x : ((x << n) | (x >> (32u - n))); }
-inline uint atomic_inc(uint *p) { return (*p)++; }
-static uint g_gid = 0, g_gsize = 1;
-inline uint get_global_id(uint d) { (void)d; return g_gid; }
-inline uint get_global_size(uint d) { (void)d; return g_gsize; }
-)CPP";
-            fout << cl << "\n";
-            fout << R"CPP(
-int main() {
-    KernelJobArgs job{};
-    std::FILE *fp = std::fopen(")CPP" << job_path << R"CPP(", "rb");
-    if (!fp || std::fread(&job, sizeof(job), 1, fp) != 1) return 2;
-    std::fclose(fp);
-
-    MatchBuffer out{};
-    g_gsize = 128u;
-    for (uint tid = 0; tid < 128u; tid++) {
-        g_gid = tid;
-        )CPP" << (sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused") << "(&job, "
-                 << base_time << "u, " << tc.n_offsets << R"CPP(u, &out);
-    }
-
-    unsigned int n = out.count < MAX_MATCHES ? out.count : MAX_MATCHES;
-    std::printf("%u", out.count);
-    for (unsigned int i = 0; i < n; i++) std::printf(" %u", out.offsets[i]);
-    std::printf("\n");
-    return 0;
-}
-)CPP";
-        }
-
-        {
-            std::ofstream jf(job_path, std::ios::binary);
-            if (sha256) {
-                const auto job = build_sha256_search_block(fpr_pkt);
-                jf.write(reinterpret_cast<const char *>(&job), sizeof(job));
-            } else {
-                const auto pre = build_sha1_precomp(fpr_pkt);
-                const size_t payload_sz = sizeof(pre.c0) + (chunks - 1) * sizeof(pre.extra[0]);
-                jf.write(reinterpret_cast<const char *>(&pre.c0),
-                         static_cast<std::streamsize>(payload_sz));
-            }
-        }
-
-        const char *cxx_env = std::getenv("CXX");
-        std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
-        std::string cmd = cxx + " -std=c++17 -O2 -Wall -Wextra -Wno-unknown-pragmas "
-                                "-Wno-unused-function -Werror " +
-                          cpp_path + " -o " + bin_path;
-        check(std::system(cmd.c_str()) == 0, "compile generated OpenCL kernel on CPU: " + tc.name);
-
-        FILE *pipe = popen(bin_path.c_str(), "r");
-        check(pipe != nullptr, "run compiled OpenCL harness: " + tc.name);
-        char line[4096] = {};
-        check(std::fgets(line, sizeof(line), pipe) != nullptr, "read OpenCL kernel output: " + tc.name);
-        check(pclose(pipe) == 0, "OpenCL kernel harness exit 0: " + tc.name);
-
-        std::istringstream iss(line);
-        uint32_t got_total_count = 0;
-        iss >> got_total_count;
-        std::vector<uint32_t> got_offsets;
-        uint32_t v;
-        while (iss >> v) got_offsets.push_back(v);
-        std::sort(got_offsets.begin(), got_offsets.end());
-
-        check(got_total_count == expected_offsets.size(),
-              tc.name + " match count: got=" + std::to_string(got_total_count) +
-                  " exp=" + std::to_string(expected_offsets.size()));
-        if (expected_offsets.size() <= 64) {
-            check(got_offsets == expected_offsets, tc.name + " exact offset list match");
-        } else {
-            for (uint32_t off : got_offsets)
-                check(std::binary_search(expected_offsets.begin(), expected_offsets.end(), off),
-                      tc.name + " recorded offset is valid");
-        }
-
-        std::remove(cpp_path.c_str());
-        std::remove(bin_path.c_str());
-        std::remove(job_path.c_str());
-        std::cout << "      [OK] " << tc.name << " (" << chunks << " chunk"
-                  << (chunks > 1 ? "s" : "") << ", " << (sha256 ? "sha256" : "sha1")
-                  << ", r75=OFF (OpenCL 1.2), verified " << got_total_count << " hits across "
-                  << tc.n_offsets << " offsets)\n";
-    }
-}
-
-// 8. HIP dialect: structural checks plus execution of the EXACT generated HIP kernel through a
-// CPU shim that emulates __all()/blockIdx/atomicAdd, compared with libgcrypt ground truth.
-// Covers SHA-1 1/2/5 chunks with Round-75 ON and OFF, and SHA-256 1- and 2-block preimages.
-void test_generated_hip_kernel_on_cpu() {
-    std::cout << "[8/12] Verifying & executing generated HIP kernels on CPU...\n";
-
-    // Backend naming: "hip" and its ROCm aliases map to the HIP dialect.
-    check(std::string(gpu_backend_name(GpuBackendKind::Hip)) == "hip", "gpu_backend_name(Hip) == hip");
-    check(gpu_backend_from_name("hip") == GpuBackendKind::Hip, "hip backend name resolves");
-    check(gpu_backend_from_name("rocm") == GpuBackendKind::Hip, "rocm alias resolves to hip");
-    check(gpu_backend_from_name("ROCm") == GpuBackendKind::Hip, "backend names are case-insensitive");
-
-    struct Case {
-        std::string name;
-        std::string algo;
-        std::string pattern;
-        bool distinct;
-        uint32_t n_offsets;
-    };
-    const std::vector<Case> cases = {
-        {"hip_ed25519_1chunk_r75", "ed25519", "x{3}|@asc(3)|@pal(4)", false, 4099},
-        {"hip_cv25519_2chunk_r75", "cv25519", "x{3}|(xy){2}|ab.", false, 4099},
-        {"hip_rsa2048_5chunk_r75", "rsa2048", "x{3}|(xy){2}|^00*f$", false, 2051},
-        {"hip_ed25519_no_r75", "ed25519", "*bee*", false, 4096},
-        {"hip_ed25519_v6_1block", "ed25519-v6", "^0*0$|[0-9]{4}", false, 4099},
-        {"hip_ed448_v5_2block", "ed448", "^0*0$|@pal(4)", false, 4099},
-    };
-
-    for (size_t ci = 0; ci < cases.size(); ci++) {
-        const auto &tc = cases[ci];
-        GPGKey key(tc.algo);
-        const auto fpr_pkt = key.load_fpr_hash_packet();
-        const bool sha256 = fpr_pkt[0] == 0x9A || fpr_pkt[0] == 0x9B;
-        const uint32_t chunks = sha256 ? GPGKey::expected_hash_chunks(tc.algo)
-                                       : sha1_padded_chunk_count(fpr_pkt.size());
-        const CompiledPattern pat = compile_pattern_spec(tc.pattern, {tc.distinct, sha256});
-        const std::string hip = generate_fused_kernel(GpuBackendKind::Hip, chunks, pat);
-
-        // ---- Dialect structure ----
-        check(has_substr(hip, "typedef unsigned int u32;") &&
-                  has_substr(hip, "typedef unsigned long long u64;"),
-              tc.name + " uses the standard C++ integer typedefs");
-        check(has_substr(hip, "__device__ __forceinline__"), tc.name + " marks device helpers");
-        check(has_substr(hip, std::string("extern \"C\" __global__\nvoid ") +
-                                  (sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused")),
-              tc.name + " emits an extern \"C\" __global__ entry point");
-        check(has_substr(hip, "atomicAdd(&out->count, 1u)"),
-              tc.name + " uses HIP atomicAdd for the match ring buffer");
-        check(has_substr(hip, "blockIdx.x") && has_substr(hip, "blockDim.x") &&
-                  has_substr(hip, "threadIdx.x") && has_substr(hip, "gridDim.x"),
-              tc.name + " uses the HIP grid/block builtins");
-        // No NVIDIA-only PTX or CUDA-specific ballots: plain bit ops + wave-wide __all().
-        check(!has_substr(hip, "lop3.b32") && !has_substr(hip, "__funnelshift_l") &&
-                  !has_substr(hip, "__all_sync") && !has_substr(hip, "simd_all") &&
-                  !has_substr(hip, "asm("),
-              tc.name + " contains no NVIDIA PTX or CUDA/Metal-specific primitives");
-        check(!has_substr(hip, "#include"),
-              tc.name + " is self-contained for hiprtc (no hip/hip_runtime.h include)");
-        check(!has_substr(hip, "metal_stdlib") && !has_substr(hip, "__kernel void") &&
-                  !has_substr(hip, "atomic_inc("),
-              tc.name + " contains no Metal/OpenCL-only primitives");
-
-        if (!sha256) {
-            check(has_substr(hip, "return (x << n) | (x >> (32u - n));"),
-                  tc.name + " implements rotl32 with plain shifts (clang emits v_alignbit_b32)");
-            check(has_substr(hip, "return (b & c) ^ (~b & d);"),
-                  tc.name + " implements CH with plain bitwise logic (no LOP3 PTX)");
-            check(has_substr(hip, "__device__ __forceinline__ bool check_h4(u32 h4)") ||
-                      has_substr(hip, "__device__ __forceinline__ bool check_h4("),
-                  tc.name + " emits device-qualified SWAR predicates");
-            check(has_substr(hip, "RND1_2(") && has_substr(hip, "EXPAND_W(wA"),
-                  tc.name + " keeps the 2-way ILP dual-lane rounds");
-            // 128-offset alignment: converged for both wave32 (RDNA) and wave64 (CDNA/GCN).
-            check(has_substr(hip, "(total64 + 127ULL) & ~127ULL"),
-                  tc.name + " rounds loop_end up to a multiple of 128");
-            if (pat.can_early_exit_r75) {
-                check(has_substr(hip, "return __all(cond);"),
-                      tc.name + " maps warp_all to the wave-wide __all() ballot");
-#if GPG_EARLY_EXIT_MODE == 3
-                check(has_substr(hip, "if (!(passA || passB)) continue;"),
-                      tc.name + " emits Round-75 per-thread pruning");
-#else
-                check(has_substr(hip, "warp_all(!(passA || passB))"),
-                      tc.name + " emits Round-75 __all() pruning");
-#endif
-            } else {
-                check(!has_substr(hip, "h4A_early") && !has_substr(hip, "passA"),
-                      tc.name + " omits the Round-75 early exit for ineligible patterns");
-            }
-        } else {
-            check(has_substr(hip, "return (x >> n) | (x << (32u - n));"),
-                  tc.name + " implements rotr32 with plain shifts");
-            check(has_substr(hip, "sha256_compress(") && has_substr(hip, "job.n_blocks > 1u"),
-                  tc.name + " handles 1 or 2 padded SHA-256 blocks at run time");
-            check(has_substr(hip, "__device__ __forceinline__ bool check_full("),
-                  tc.name + " emits a device-qualified 8-word predicate");
-        }
-
-        // ---- Execution through a CPU dialect shim ----
-        const uint32_t base_time = 0x65010008u;
-        const std::vector<uint32_t> expected_offsets =
-            expected_offsets_for(key, fpr_pkt, sha256, pat, base_time, tc.n_offsets);
-        check(!expected_offsets.empty(), tc.name + " should have >= 1 expected hit in test window");
-
-        const std::string tag = std::to_string(platform_compat::process_id()) + "_" + std::to_string(ci);
-        const std::string cpp_path = "/tmp/test_hip_kernel_" + tag + ".cpp";
-        const std::string bin_path = "/tmp/test_hip_kernel_" + tag + ".bin";
-        const std::string job_path = "/tmp/test_hip_job_" + tag + ".bin";
-        {
-            std::ofstream fout(cpp_path);
-            fout << R"CPP(
-#include <algorithm>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <vector>
-
-// HIP built-ins emulated for the CPU shim. The generated HIP source defines its own rotl32 /
-// lop3_* helpers (plain bitwise C++), so only the qualifiers/builtins are stubbed here.
-#define __device__
-#define __global__
-#define __forceinline__ inline
-#define __all(x) (x)
-
-struct Dim3 { unsigned int x; };
-static thread_local Dim3 blockIdx{0}, blockDim{1}, threadIdx{0}, gridDim{1};
-
-inline unsigned int atomicAdd(unsigned int *p, unsigned int v) { unsigned int old = *p; *p += v; return old; }
-)CPP";
-            fout << hip << "\n";
-            fout << R"CPP(
-int main() {
-    KernelJobArgs job{};
-    std::FILE *fp = std::fopen(")CPP" << job_path << R"CPP(", "rb");
-    if (!fp || std::fread(&job, sizeof(job), 1, fp) != 1) return 2;
-    std::fclose(fp);
-
-    MatchBuffer out{};
-    // Simulate grid=4, block=32 (128 threads doing 2-way ILP; loop_end is 128-aligned).
-    gridDim.x = 4;
-    blockDim.x = 32;
-    for (unsigned int bx = 0; bx < gridDim.x; bx++) {
-        blockIdx.x = bx;
-        for (unsigned int tx = 0; tx < blockDim.x; tx++) {
-            threadIdx.x = tx;
-            )CPP" << (sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused") << "(job, "
-                  << base_time << "u, " << tc.n_offsets << R"CPP(u, &out);
-        }
-    }
-
-    unsigned int n = out.count < MAX_MATCHES ? out.count : MAX_MATCHES;
-    std::printf("%u", out.count);
-    for (unsigned int i = 0; i < n; i++) std::printf(" %u", out.offsets[i]);
-    std::printf("\n");
-    return 0;
-}
-)CPP";
-        }
-
-        {
-            std::ofstream jf(job_path, std::ios::binary);
-            if (sha256) {
-                const auto job = build_sha256_search_block(fpr_pkt);
-                jf.write(reinterpret_cast<const char *>(&job), sizeof(job));
-            } else {
-                const auto pre = build_sha1_precomp(fpr_pkt);
-                const size_t payload_sz = sizeof(pre.c0) + (chunks - 1) * sizeof(pre.extra[0]);
-                jf.write(reinterpret_cast<const char *>(&pre.c0),
-                         static_cast<std::streamsize>(payload_sz));
-            }
-        }
-
-        const char *cxx_env = std::getenv("CXX");
-        std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
-        std::string cmd = cxx + " -std=c++17 -O2 -Wall -Wextra -Wno-unknown-pragmas "
-                                "-Wno-unused-function -Werror " +
-                          cpp_path + " -o " + bin_path;
-        check(std::system(cmd.c_str()) == 0, "compile generated HIP kernel on CPU: " + tc.name);
-
-        FILE *pipe = popen(bin_path.c_str(), "r");
-        check(pipe != nullptr, "run compiled HIP harness: " + tc.name);
-        char line[4096] = {};
-        check(std::fgets(line, sizeof(line), pipe) != nullptr, "read HIP kernel output: " + tc.name);
-        check(pclose(pipe) == 0, "HIP kernel harness exit 0: " + tc.name);
-
-        std::istringstream iss(line);
-        uint32_t got_total_count = 0;
-        iss >> got_total_count;
-        std::vector<uint32_t> got_offsets;
-        uint32_t v;
-        while (iss >> v) got_offsets.push_back(v);
-        std::sort(got_offsets.begin(), got_offsets.end());
-
-        check(got_total_count == expected_offsets.size(),
-              tc.name + " match count: got=" + std::to_string(got_total_count) +
-                  " exp=" + std::to_string(expected_offsets.size()));
-        if (expected_offsets.size() <= 64) {
-            check(got_offsets == expected_offsets, tc.name + " exact offset list match");
-        } else {
-            for (uint32_t off : got_offsets)
-                check(std::binary_search(expected_offsets.begin(), expected_offsets.end(), off),
-                      tc.name + " recorded offset is valid");
-        }
-
-        std::remove(cpp_path.c_str());
-        std::remove(bin_path.c_str());
-        std::remove(job_path.c_str());
-        std::cout << "      [OK] " << tc.name << " (" << chunks << " chunk"
-                  << (chunks > 1 ? "s" : "") << ", " << (sha256 ? "sha256" : "sha1")
-                  << ", r75=" << (!sha256 && pat.can_early_exit_r75 ? "ON" : "OFF")
-                  << ", verified " << got_total_count << " hits across " << tc.n_offsets
-                  << " offsets)\n";
-    }
-}
 #endif // !_WIN32
 
-// 9. Runtime backend registry + CpuDeviceRunner end-to-end (dual-slot async pipeline).
+// 7. Runtime backend registry + CpuDeviceRunner end-to-end (dual-slot async pipeline).
 void test_cpu_device_runner() {
-    std::cout << "[9/12] Testing the backend registry & CpuDeviceRunner...\n";
+    std::cout << "[7/10] Testing the backend registry & CpuDeviceRunner...\n";
 
     // The test binary compiles only the CPU backend as a built-in, but GPU plugin modules may be
     // discoverable next to the executable or via GPG_FILTER_BACKEND_DIR (source-tree builds), so
@@ -1369,7 +952,7 @@ void test_cpu_device_runner() {
     if (backends.size() == 1u)
         check(auto_backend == "cpu", "auto resolves to cpu when no plugins are present");
     check(resolve_gpu_backend("") == auto_backend, "empty request resolves like auto");
-    for (const char *gpu : {"metal", "opencl", "cuda", "hip"}) {
+    for (const char *gpu : {"metal", "cuda"}) {
         if (std::find(backends.begin(), backends.end(), gpu) != backends.end())
             continue; // compiled in: resolving depends on this machine, covered by e2e runs
         bool threw = false;
@@ -1535,9 +1118,9 @@ void test_cpu_device_runner() {
     }
 }
 
-// 9. SafeStack & GPGWorker rapid start/full-queue/shutdown stress test (zero deadlock)
+// 8. SafeStack & GPGWorker rapid start/full-queue/shutdown stress test (zero deadlock)
 void test_worker_shutdown_stress() {
-    std::cout << "[10/12] Stress-testing GPGWorker & SafeStack shutdown (zero deadlock)...\n";
+    std::cout << "[8/10] Stress-testing GPGWorker & SafeStack shutdown (zero deadlock)...\n";
     // n_thread == 0 must throw immediately instead of deadlocking
     bool threw = false;
     try {
@@ -1680,10 +1263,10 @@ bool has_dynamic_function_access(const std::string &spv_path,
 }
 
 #if !defined(_WIN32)
-// 11b. Synthetic 20/32/42-block SHA-256 preimages (the PQC shape) through the exact Vulkan
+// 9b. Synthetic 20/32/42-block SHA-256 preimages (the PQC shape) through the exact Vulkan
 // kernel and CPU shim. This exercises the 2..n_blocks loop, not just the v5/v6 1/2-block path.
 void test_sha256_multiblock_vulkan_kernel_on_cpu() {
-    std::cout << "[11b/12] Executing synthetic 20/32/42-block SHA-256 Vulkan kernels...\n";
+    std::cout << "[9b/10] Executing synthetic 20/32/42-block SHA-256 Vulkan kernels...\n";
     const uint32_t base_time = 0x65010008u;
     const uint32_t n_offsets = 4096;
     const CompiledPattern pat = compile_pattern_spec("[0-9]{10}", {false, true});
@@ -1818,10 +1401,10 @@ int main() {
 }
 #endif
 
-// 11. Vulkan GLSL 4.50 dialect: structural checks, optional glslangValidator SPIR-V compilation,
+// 9. Vulkan GLSL 4.50 dialect: structural checks, optional glslangValidator SPIR-V compilation,
 // and execution of the EXACT generated shader through the CPU shim against libgcrypt truth.
 void test_generated_vulkan_kernel_on_cpu() {
-    std::cout << "[11/12] Verifying & executing generated Vulkan GLSL 4.50 kernels...\n";
+    std::cout << "[9/10] Verifying & executing generated Vulkan GLSL 4.50 kernels...\n";
 
     // Backend naming: "vulkan" plus the "vk" short alias.
     check(std::string(gpu_backend_name(GpuBackendKind::Vulkan)) == "vulkan",
@@ -1887,7 +1470,7 @@ void test_generated_vulkan_kernel_on_cpu() {
         check(has_substr(vk, "layout(set = 0, binding = 1) buffer MatchBufferBlock {"),
               tc.name + " binds the match ring buffer as a storage buffer");
         // Zero GLSL extension dependency: no int64 extension/type, no #extension directive, no
-        // CUDA/MSL/OpenCL constructs, and no post-hoc string rewrite artefacts.
+        // CUDA/MSL constructs, and no post-hoc string rewrite artefacts.
         check(!has_substr(vk, "#extension") &&
                   !has_substr(vk, "GL_EXT_shader_explicit_arithmetic_types") &&
                   !has_substr(vk, "int64_t") && !has_substr(vk, "typedef ulong"),
@@ -2246,11 +1829,11 @@ int main() {
 #endif
 }
 
-// 12. dlopen plugin hot-loading: a throwaway module is built, discovered via
+// 10. dlopen plugin hot-loading: a throwaway module is built, discovered via
 // GPG_FILTER_BACKEND_DIR, registered/inspected/instantiated, then a stale-ABI module must be
 // rejected with a diagnostic while the built-in cpu fallback keeps working.
 void test_backend_plugin_hotload() {
-    std::cout << "[12/12] Testing dlopen backend plugin hot-loading...\n";
+    std::cout << "[10/10] Testing dlopen backend plugin hot-loading...\n";
 
     // Repository root for -I: __FILE__ is either absolute (CMake) or relative to the project root.
     const std::string file = __FILE__;
@@ -2402,7 +1985,7 @@ extern "C" const GpuBackendPluginV1 *gpg_filter_backend_v1() {
     }
 
     // Removing the plugin directory must restore the pre-test registry (cpu-only in a clean tree,
-    // or cpu plus whatever modules ship next to the test binary).
+    // or cpu plus whatever modules sit next to the test binary).
     unsetenv("GPG_FILTER_BACKEND_DIR");
     reload_gpu_backends();
     const std::vector<std::string> after = available_gpu_backends();
@@ -2429,8 +2012,6 @@ int main() {
 #if !defined(_WIN32)
     test_generated_cuda_kernel_on_cpu();
     test_generated_metal_kernel_on_cpu();
-    test_generated_opencl_kernel_on_cpu();
-    test_generated_hip_kernel_on_cpu();
 #endif
     test_cpu_device_runner();
     test_worker_shutdown_stress();
@@ -2439,7 +2020,7 @@ int main() {
     test_sha256_multiblock_vulkan_kernel_on_cpu();
     test_backend_plugin_hotload();
 #else
-    std::cout << "[5-8,11-12/12] Skipped generated-kernel and plugin hot-load harnesses: "
+    std::cout << "[5-6,9-10/10] Skipped generated-kernel and plugin hot-load harnesses: "
                  "they require a POSIX C++ toolchain.\n";
 #endif
 

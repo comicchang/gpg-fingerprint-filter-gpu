@@ -163,7 +163,7 @@ ML-DSA-65 约 32，ML-DSA-87 约 42，量级估算）。当前仓库的硬限制
 - `Sha256SearchJob` 固定 `w[2][16]`、`n_blocks` 只允许 1–2（`src/core/pattern_compiler.hpp:127`）；
 - `build_sha256_search_block` 的 `kMaxPreimage = 119`（`src/core/pattern_compiler.cpp:844`）；
 - CPU runner 只显式压缩 block 0/1（`src/backends/cpu_runner.cpp:113`）；
-- HIP/OpenCL/Metal 的 `static_assert(sizeof(Sha256SearchJob) == 4 + 2*16*4)`。
+- Metal 的 `static_assert(sizeof(Sha256SearchJob) == 4 + 2*16*4)`。
 
 **建议先做 1–2 天的地基**：把预映像/块数改成通用循环 + 动态/编译期上限，GPU kernel 按 `n_blocks` 循环，
 用 RFC 9980 Appendix A 向量验证。这一步不引入任何 PQ 密钥生成，也不改变现有 v4/v5/v6 行为，是后续

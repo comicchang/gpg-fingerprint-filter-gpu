@@ -30,7 +30,7 @@ struct KernelOptions {
 };
 
 struct KernelArtifact {
-    std::string source;                 // generated GLSL/CUDA/MSL/OpenCL
+    std::string source;                 // generated GLSL/CUDA/MSL
     std::optional<std::vector<uint32_t>> spirv; // only for an offline SPIR-V provider
 };
 ```
@@ -45,7 +45,7 @@ struct KernelArtifact {
 
 ## Gate before accepting P1 code
 
-- `--dump-kernel` byte-identical for the six existing Vulkan cases and all five dialects.
+- `--dump-kernel` byte-identical for the existing Vulkan cases and all four dialects.
 - Existing source-text assertions stay green.
 - No ABI bump; no CLI change; no new runtime dependency.
 - `make check` (current baseline: 10,597 assertions).

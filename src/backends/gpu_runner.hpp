@@ -30,7 +30,7 @@ static_assert(GPG_PIPELINE_SLOTS >= 1 && GPG_PIPELINE_SLOTS <= 2,
 // Backend-agnostic description of one detected device.
 struct GpuDeviceInfo {
     int ordinal = 0;
-    std::string backend; // "cuda", "hip", "metal", "opencl", "vulkan", or "cpu"
+    std::string backend; // "cuda", "metal", "vulkan", or "cpu"
     std::string name;
     std::string detail;  // e.g. "CC 8.6, 68 SMs, target sm_86" or "12 hardware threads, GF(2)+SWAR"
     bool is_gpu = true;  // false for the host-CPU fallback device
@@ -80,7 +80,7 @@ public:
     virtual bool slot_busy(int slot) const = 0;
 };
 
-// ---- Shared runner utilities (used by every backend: cuda, hip, metal, opencl, vulkan, cpu) ---
+// ---- Shared runner utilities (used by every backend: cuda, metal, vulkan, cpu) ---
 
 // Hash inputs for one key over one candidate timestamp window, built identically on the host for
 // every backend. `payload()` points at the on-device job struct (`c0` + `extra[]` for SHA-1, or
@@ -135,7 +135,7 @@ std::vector<u32> collect_matched_timestamps(const std::vector<u32> &offsets, u32
 
 struct GpuBackendPluginV1 {
     uint32_t abi_version; // must equal GPG_FILTER_PLUGIN_ABI_VERSION
-    const char *name;     // "cuda" | "hip" | "metal" | "opencl" | "vulkan" | "cpu"
+    const char *name;     // "cuda" | "metal" | "vulkan" | "cpu"
     std::vector<GpuDeviceInfo> (*list_devices)();
     std::unique_ptr<GpuDeviceRunner> (*create_runner)(int device_ordinal, u32 time_offset,
                                                       u32 thread_per_block,
@@ -147,9 +147,7 @@ extern "C" GPG_FILTER_PLUGIN_EXPORT const GpuBackendPluginV1 *gpg_filter_backend
 // Backend implementations (each file defines exactly one). STATIC_BACKENDS=1 registrations go
 // through these instead of dlopen(); the plugin entry points return the same struct.
 const GpuBackendPluginV1 &gpg_filter_plugin_cuda();
-const GpuBackendPluginV1 &gpg_filter_plugin_hip();
 const GpuBackendPluginV1 &gpg_filter_plugin_metal();
-const GpuBackendPluginV1 &gpg_filter_plugin_opencl();
 const GpuBackendPluginV1 &gpg_filter_plugin_vulkan();
 const GpuBackendPluginV1 &gpg_filter_plugin_cpu();
 
@@ -159,18 +157,10 @@ std::vector<GpuDeviceInfo> list_cuda_devices();
 std::unique_ptr<GpuDeviceRunner> create_cuda_runner(int device_ordinal, u32 time_offset,
                                                     u32 thread_per_block,
                                                     const CompiledPattern &pattern);
-std::vector<GpuDeviceInfo> list_hip_devices();
-std::unique_ptr<GpuDeviceRunner> create_hip_runner(int device_ordinal, u32 time_offset,
-                                                   u32 thread_per_block,
-                                                   const CompiledPattern &pattern);
 std::vector<GpuDeviceInfo> list_metal_devices();
 std::unique_ptr<GpuDeviceRunner> create_metal_runner(int device_ordinal, u32 time_offset,
                                                      u32 thread_per_block,
                                                      const CompiledPattern &pattern);
-std::vector<GpuDeviceInfo> list_opencl_devices();
-std::unique_ptr<GpuDeviceRunner> create_opencl_runner(int device_ordinal, u32 time_offset,
-                                                      u32 thread_per_block,
-                                                      const CompiledPattern &pattern);
 std::vector<GpuDeviceInfo> list_vulkan_devices();
 std::unique_ptr<GpuDeviceRunner> create_vulkan_runner(int device_ordinal, u32 time_offset,
                                                       u32 thread_per_block,
@@ -181,9 +171,9 @@ std::unique_ptr<GpuDeviceRunner> create_cpu_runner(int device_ordinal, u32 time_
                                                    const CompiledPattern &pattern);
 
 // ---- Runtime registry -----------------------------------------------------------------------
-// Native GPU, then the remaining GPU probe order (metal -> cuda -> hip -> opencl -> vulkan on
-// macOS, cuda -> hip -> metal -> opencl -> vulkan elsewhere), hot-loaded plugins in that order,
-// and the built-in cpu backend last.
+// Native GPU, then the remaining GPU probe order (metal -> cuda -> vulkan on macOS,
+// cuda -> metal -> vulkan elsewhere), hot-loaded plugins in that order, and the built-in cpu
+// backend last.
 std::vector<std::string> available_gpu_backends();
 
 // Resolves "auto" to the first available backend with >= 1 usable device (CPU always wins last).

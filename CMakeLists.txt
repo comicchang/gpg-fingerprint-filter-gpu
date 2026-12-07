@@ -50,21 +50,6 @@ if(APPLE AND NOT DEFINED ENABLE_METAL)
     set(ENABLE_METAL ON CACHE BOOL "Apple Metal backend (runtime MSL JIT)")
 endif()
 
-if(NOT DEFINED ENABLE_OPENCL)
-    set(ENABLE_OPENCL OFF CACHE BOOL "OpenCL 1.2 backend (runtime OpenCL C JIT)")
-    if(APPLE)
-        find_library(OPENCL_LIBRARY OpenCL)
-        if(OPENCL_LIBRARY)
-            set(ENABLE_OPENCL ON CACHE BOOL "OpenCL 1.2 backend (runtime OpenCL C JIT)" FORCE)
-        endif()
-    else()
-        find_package(OpenCL QUIET)
-        if(OpenCL_FOUND)
-            set(ENABLE_OPENCL ON CACHE BOOL "OpenCL 1.2 backend (runtime OpenCL C JIT)" FORCE)
-        endif()
-    endif()
-endif()
-
 if(NOT DEFINED ENABLE_CUDA)
     set(ENABLE_CUDA OFF CACHE BOOL "CUDA/NVRTC backend")
     find_path(CUDA_INCLUDE_DIR cuda.h
@@ -78,24 +63,6 @@ if(NOT DEFINED ENABLE_CUDA)
                  PATH_SUFFIXES lib64 lib lib64/stubs lib/stubs)
     if(CUDA_INCLUDE_DIR AND NVRTC_LIBRARY AND CUDA_LIBRARY)
         set(ENABLE_CUDA ON CACHE BOOL "CUDA/NVRTC backend" FORCE)
-    endif()
-endif()
-
-if(NOT DEFINED ENABLE_HIP)
-    set(ENABLE_HIP OFF CACHE BOOL "AMD ROCm/HIP backend (runtime hiprtc JIT)")
-    if(NOT APPLE)
-        find_path(HIP_INCLUDE_DIR hip/hip_runtime.h
-                  HINTS ${ROCM_PATH} $ENV{ROCM_PATH} $ENV{HIP_PATH} /opt/rocm
-                  PATH_SUFFIXES include)
-        find_library(AMD_HIP_LIBRARY amdhip64
-                     HINTS ${ROCM_PATH} $ENV{ROCM_PATH} $ENV{HIP_PATH} /opt/rocm
-                     PATH_SUFFIXES lib lib64)
-        find_library(HIPRTC_LIBRARY hiprtc
-                     HINTS ${ROCM_PATH} $ENV{ROCM_PATH} $ENV{HIP_PATH} /opt/rocm
-                     PATH_SUFFIXES lib lib64)
-        if(HIP_INCLUDE_DIR AND AMD_HIP_LIBRARY AND HIPRTC_LIBRARY)
-            set(ENABLE_HIP ON CACHE BOOL "AMD ROCm/HIP backend (runtime hiprtc JIT)" FORCE)
-        endif()
     endif()
 endif()
 
@@ -177,9 +144,6 @@ function(gpg_add_backend name source)
     if(ARG_OBJCXX)
         set_source_files_properties(${source} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     endif()
-    if(name STREQUAL "opencl" AND APPLE)
-        set_source_files_properties(${source} PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
-    endif()
     set(PLUGIN_TARGETS ${PLUGIN_TARGETS} gpg_backend_${name} PARENT_SCOPE)
     message(STATUS "plugin: backends/libgpg_backend_${name}")
 endfunction()
@@ -190,32 +154,11 @@ if(ENABLE_METAL)
     gpg_add_backend(metal src/backends/metal_runner.mm OBJCXX LIBS ${FOUNDATION_LIBRARY} ${METAL_LIBRARY})
 endif()
 
-if(ENABLE_OPENCL)
-    if(APPLE)
-        find_library(OPENCL_LIBRARY OpenCL REQUIRED)
-        set(OPENCL_LIBS ${OPENCL_LIBRARY})
-        set(OPENCL_INCLUDE_DIRS "")
-    else()
-        find_package(OpenCL REQUIRED)
-        set(OPENCL_LIBS ${OpenCL_LIBRARIES})
-        set(OPENCL_INCLUDE_DIRS ${OpenCL_INCLUDE_DIRS})
-    endif()
-    gpg_add_backend(opencl src/backends/opencl_runner.cpp
-                    INCLUDE_DIRS ${OPENCL_INCLUDE_DIRS}
-                    LIBS ${OPENCL_LIBS})
-endif()
-
 if(ENABLE_CUDA)
     gpg_add_backend(cuda src/backends/cuda_runner.cpp
                     DEFINES ENABLE_CUDA=1
                     INCLUDE_DIRS ${CUDA_INCLUDE_DIR}
                     LIBS ${NVRTC_LIBRARY} ${CUDA_LIBRARY})
-endif()
-
-if(ENABLE_HIP)
-    gpg_add_backend(hip src/backends/hip_runner.cpp
-                    INCLUDE_DIRS ${HIP_INCLUDE_DIR}
-                    LIBS ${AMD_HIP_LIBRARY} ${HIPRTC_LIBRARY})
 endif()
 
 if(ENABLE_VULKAN)
@@ -231,7 +174,7 @@ if(ENABLE_VULKAN)
     endif()
 endif()
 
-message(STATUS "Backends: metal=${ENABLE_METAL} opencl=${ENABLE_OPENCL} cuda=${ENABLE_CUDA} hip=${ENABLE_HIP} vulkan=${ENABLE_VULKAN} cpu=${ENABLE_CPU} static=${GPG_STATIC_BACKENDS}")
+message(STATUS "Backends: metal=${ENABLE_METAL} cuda=${ENABLE_CUDA} vulkan=${ENABLE_VULKAN} cpu=${ENABLE_CPU} static=${GPG_STATIC_BACKENDS}")
 message(STATUS "[gpg-fingerprint-filter-gpu] Pick a vanity pattern your future self can brag about without losing the passphrase.")
 
 add_executable(gpg-fingerprint-filter-gpu ${CORE_SOURCES} ${HOST_SOURCES})
@@ -244,9 +187,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 if(GPG_STATIC_BACKENDS AND ENABLE_METAL)
     set_source_files_properties(src/backends/metal_runner.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-endif()
-if(ENABLE_OPENCL AND APPLE AND GPG_STATIC_BACKENDS)
-    set_source_files_properties(src/backends/opencl_runner.cpp PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
 endif()
 
 # ---- Tests: always pure CPU + libgcrypt (dialect shims + CpuDeviceRunner + plugin loader) ----
