@@ -6,7 +6,7 @@ User and developer reference documentation lives in `docs/`. Hardware benchmark 
 - **[README](../README.md)** — Overview, supported algorithms & backends, multi-platform hashrate & vanity ETA charts, and quick start.
 - **[Build, Installation & Docker](build-and-install.md)** — System packages (Linux/macOS/Windows), `Makefile` vs `CMake`, hot-loadable plugins vs `STATIC_BACKENDS=1`, and Docker/GHCR usage.
 - **[CLI Usage & Pattern DSL](usage-and-dsl.md)** — CLI options, Pattern DSL syntax (`g-z` backrefs, character classes, anchors, `@asc`/`@pal`, `|`), and batch recipes.
-- **[Importing & Binding Keys in GnuPG](gpg-import-guide.md)** — Importing OpenPGP v4 primary keys, attaching v4 ECDH subkeys (`cv25519`/NIST/Brainpool), OpenPGP v6 (`--allow-9980`), and LibrePGP v5.
+- **[Importing & Binding Keys in GnuPG](gpg-import-guide.md)** — Importing OpenPGP v4 primary keys, attaching v4 ECDH subkeys (`cv25519`/NIST/Brainpool), OpenPGP v6 (RFC 9580; not GnuPG 2.5), and LibrePGP v5.
 - **[Architecture & Kernel Design](architecture.md)** — `src/core` + `src/backends` modular layout, fused kernel optimizations, `KernelDialect` matrix, and `dlopen` plugin ABI.
 
 ### Experiment Records & Project Governance

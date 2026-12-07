@@ -144,8 +144,9 @@ hashcat 7.0.0 在 RTX 4090：SHA-1（mode 100）47.3–49.9 GH/s，SHA-256（mod
   （GnuPG 写 v5 子密钥包），实际生态没有稳定到可以替换现有路径。
   - [draft-ietf-openpgp-pqc-16](https://datatracker.ietf.org/doc/draft-ietf-openpgp-pqc/16/)、
     [GnuPG PQC 计划讨论](https://lists.gnupg.org/pipermail/gnupg-users/2026-April/068248.html)。
-- 现有 v4 Ed25519/Cv25519 仍是 GnuPG 默认且全互通；v6 Ed25519/X25519/SHA-256 已支持，应该作为新密钥
-  的首选；RSA-3072/nistp384 可作为过渡，但没必要现在新增算法。
+- 现有 v4 Ed25519/Cv25519 仍是 GnuPG 默认且全互通；v6 Ed25519/X25519/SHA-256 是 RFC 9580 标准，
+  但 GnuPG 2.5.24 跟随 LibrePGP，把 `ietf27`/`ietf25` 标为 `INVALID_ALGO`，不能用于 GnuPG 加密；
+  v6 目前只适合 Sequoia/OpenPGP.js 6 生态。RSA-3072/nistp384 可作为过渡，但没必要现在新增算法。
 - 纯 PQ 不是答案：业界方向是**混合/复合**（经典 + PQ），避免把安全性押在单一新数学问题上。
 
 ### 若将来加，先加哪个

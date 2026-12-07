@@ -75,7 +75,10 @@ High-throughput **OpenPGP v4**, **LibrePGP v5**, and **OpenPGP v6 (RFC 9580)** v
   migration.
 - **This tool's default:** `-a` defaults to **`rsa` (v4 RSA-2048, 5 SHA-1 chunks)**. The v6
   `ed25519-v6`/`x25519-v6` options use a modern SHA-256 packet but the *same* Curve25519
-  strength — they do not add PQ security. A vanity search proves throughput, not key strength.
+  strength — they do not add PQ security. **GnuPG 2.5.24 follows LibrePGP, not RFC 9580, and
+  marks `ietf27`/`ietf25` as `INVALID_ALGO`; v6 keys are not usable there.** Use v4/v5 for
+  GnuPG, or an RFC 9580 implementation (Sequoia/OpenPGP.js 6) for v6. A vanity search proves
+  throughput, not key strength.
 
 Full evidence and OpenPGP PQC readiness: [`docs/research-2026-12-gpu-search-pqc.md`](docs/research-2026-12-gpu-search-pqc.md).
 
@@ -154,7 +157,7 @@ gpg-fingerprint-filter-gpu/
 |---|---|
 | **Dependencies, Make/CMake, Windows & Docker** | [`docs/build-and-install.md`](docs/build-and-install.md) |
 | **CLI Options, Pattern DSL Syntax & Batch Recipes** | [`docs/usage-and-dsl.md`](docs/usage-and-dsl.md) |
-| **Importing v4 / v5 / v6 Keys & Binding Subkeys in GnuPG** | [`docs/gpg-import-guide.md`](docs/gpg-import-guide.md) |
+| **Importing v4 / v5 Keys & Binding Subkeys in GnuPG** (v6 via RFC 9580) | [`docs/gpg-import-guide.md`](docs/gpg-import-guide.md) |
 | **3-Layer Architecture, Fused Kernels & Plugin ABI** | [`docs/architecture.md`](docs/architecture.md) |
 | **Benchmark Harnesses, Raw Logs & Ablation Records** | [`bench/README.md`](bench/README.md) |
 

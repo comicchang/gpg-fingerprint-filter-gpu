@@ -55,7 +55,16 @@ Encryption-only curves (`cv25519`/`x25519`, `nistp*ecdh`, `brainpool*ecdh`) cann
 
 ## 3. OpenPGP v6 Keys (`ed25519-v6` + `x25519-v6`, RFC 9580)
 
-OpenPGP v6 uses 64-hex SHA-256 fingerprints. GnuPG 2.5.24 requires `--allow-9980` for v6 keys:
+OpenPGP v6 uses 64-hex SHA-256 fingerprints and algorithm IDs 27 (Ed25519) / 25 (X25519).
+
+> **GnuPG 2.5.24 cannot use these keys.** GnuPG follows LibrePGP, not RFC 9580:
+> `gpg --allow-9980 --import` may parse the packets, but `gpg --check-sigs` reports
+> `ietf27`/`ietf25` as `INVALID_ALGO`, and encryption fails with `Unusable public key`.
+> `--allow-9980` is for RFC 9980 post-quantum keys, not general RFC 9580 v6 support.
+> Use v4 or LibrePGP v5 for GnuPG; use an RFC 9580 implementation (Sequoia `sq` 1.4+ or
+> OpenPGP.js 6) for v6.
+
+Generate the v6 certificate with the same binding workflow:
 
 ```bash
 # 1) Generate v6 Ed25519 primary key
@@ -67,9 +76,7 @@ OpenPGP v6 uses 64-hex SHA-256 fingerprints. GnuPG 2.5.24 requires `--allow-9980
   --primary-key ./v6-primary/<PRIMARY_TS>-<PRIMARY_64HEX>.gpg \
   "deadbeef" ./v6-subkeys
 
-# 3) Import complete bound certificate and add your User ID
-gpg --allow-9980 --import ./v6-subkeys/<SUBKEY_TS>-<SUBKEY_64HEX>.gpg
-gpg --allow-9980 --quick-add-uid <PRIMARY_64HEX> "Your Name <you@example.com>"
+# 3) Import the bound certificate with an RFC 9580 implementation (not GnuPG 2.5.24).
 ```
 
 ---
