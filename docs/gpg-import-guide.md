@@ -29,7 +29,7 @@ gpg> save
 
 ## 2. Attaching OpenPGP v4 Encryption Subkeys (`cv25519`, `*ecdh`)
 
-Encryption-only curves (`cv25519`/`x25519`, `nistp*ecdh`, `brainpool*ecdh`) cannot self-sign a User ID. Attach them as an encryption subkey under an existing primary key:
+Encryption-only curves (`cv25519`/`x25519`, `nistp*ecdh`, `brainpool*ecdh`) cannot self-sign a User ID. Attach them as an encryption subkey under an existing primary key. P-384 ECDH is `nistp384ecdh` (alias `nistp384ecdh`); `--primary-key` does **not** accept it, so use the keygrip graft below:
 
 1. Ensure your **primary key's creation timestamp is `<=` the subkey's `<SUBKEY_TS>`**.
 2. Import the matched file to register its secret keygrip in `gpg-agent`:

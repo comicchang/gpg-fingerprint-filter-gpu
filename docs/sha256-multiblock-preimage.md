@@ -29,7 +29,7 @@ ML-DSA-87. Before adding any PQ algorithm, the job/kernel must stop assuming 1â€
 
 ## Verification
 
-- `make check`: **10,597 assertions**.
+- `make check`: passes (see [`FACTS.md`](FACTS.md) for the current count).
 - `test_sha256_multiblock_builder`: 10/47/78/119/1216/1984/2624/3063-byte preimages produce
   the expected block count and padded words; 3064 bytes is rejected.
 - `test_sha256_multiblock_vulkan_kernel_on_cpu`: synthetic 20/32/42-block preimages run through

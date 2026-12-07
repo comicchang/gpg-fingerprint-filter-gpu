@@ -23,7 +23,19 @@
   <a href="bench/README.md">Benchmarks</a>
 </p>
 
-High-throughput **OpenPGP v4**, **LibrePGP v5**, and **OpenPGP v6 (RFC 9580)** vanity fingerprint generator. Candidate keypairs are generated on the CPU while millions of creation timestamps are evaluated on-device in a single **runtime-JIT fused kernel** (zero intermediate VRAM writes, GF(2) message-schedule precomputation, 2-way ILP, and SWAR bitwise pattern matching). A thin host binary embeds a zero-dependency multi-threaded `cpu` fallback and hot-loads available GPU plugins (`backends/libgpg_backend_*`) at run time.
+This is a small tool for making OpenPGP vanity keys. It generates a key pair, tries many
+creation timestamps on the GPU, and keeps the timestamp whose fingerprint ends in the pattern
+you asked for. The winning key is verified on the CPU and written locally; there is no network
+or account. No GPU? The built-in CPU fallback still works.
+
+The output `<out>/<timestamp>-<fingerprint>.gpg` contains an **unprotected secret-key packet**.
+Import it, add your own UID, and set a strong passphrase. A pretty fingerprint changes how the
+key looks, not how strong it is.
+
+It supports OpenPGP v4, LibrePGP v5, and RFC 9580 v6. GnuPG 2.5.24 works with the v4/v5 paths
+here, but not with the RFC 9580 v6 keys this tool can generate; use an RFC 9580 implementation
+for those. The detailed kernel work lives in [`docs/architecture.md`](docs/architecture.md) and
+[`bench/README.md`](bench/README.md); this page is the short version.
 
 <p align="center">
   <img src="docs/assets/search-pipeline.svg" alt="CPU generates keypair -> GPU searches timestamps -> CPU verifies and saves 0600 key" width="880">
@@ -49,7 +61,7 @@ High-throughput **OpenPGP v4**, **LibrePGP v5**, and **OpenPGP v6 (RFC 9580)** v
 | **OpenPGP v4** (Fast ECC) | 40-hex SHA-1 | `ed25519` (1 block), `cv25519` / `x25519` (2 blocks) — *lock-free `fast_25519` (~130k keys/s/core)* | `1` – `2` × SHA-1 |
 | **OpenPGP v4** (NIST / K1) | 40-hex SHA-1 | `secp256k1`, `nistp256` (`+ecdh`), `nistp384` (`+ecdh`), `nistp521` (`+ecdh`) | `2` – `3` × SHA-1 |
 | **OpenPGP v4** (Brainpool) | 40-hex SHA-1 | `brainpool256` (`+ecdh`), `brainpool384` (`+ecdh`), `brainpool512` / `p512` (`+ecdh`) | `2` – `3` × SHA-1 |
-| **OpenPGP v4** (RSA) | 40-hex SHA-1 | `rsa2048` (5 blocks), `rsa3072` (7 blocks), `rsa4096` / `rsa` (9 blocks) | `5` – `9` × SHA-1 |
+| **OpenPGP v4** (RSA) | 40-hex SHA-1 | `rsa2048` / `rsa` (5 blocks), `rsa3072` (7 blocks), `rsa4096` (9 blocks) | `5` – `9` × SHA-1 |
 | **LibrePGP v5** | 64-hex SHA-256 | `ed448` (primary), `cv448` / `x448` (encryption subkey with `--primary-key`) | `2` × SHA-256 |
 | **OpenPGP v6** (RFC 9580) | 64-hex SHA-256 | `ed25519-v6` (primary), `x25519-v6` (encryption subkey with `--primary-key`) | `1` × SHA-256 |
 
@@ -80,7 +92,7 @@ High-throughput **OpenPGP v4**, **LibrePGP v5**, and **OpenPGP v6 (RFC 9580)** v
   GnuPG, or an RFC 9580 implementation (Sequoia/OpenPGP.js 6) for v6. A vanity search proves
   throughput, not key strength.
 
-Full evidence and OpenPGP PQC readiness: [`docs/research-2026-12-gpu-search-pqc.md`](docs/research-2026-12-gpu-search-pqc.md).
+Full evidence and OpenPGP PQC readiness: [`docs/archive/2026-12-04-gpu-search-pqc.md`](docs/archive/2026-12-04-gpu-search-pqc.md).
 
 ---
 
@@ -111,6 +123,11 @@ Baseline vanity definition: **$N$ identical hex digits** (`x{N}` in the Pattern 
 
 Per-device times: **[`bench/README.md` §4](bench/README.md#4-cross-hardware-eta-x16-and-exact-16-hex)**. `x{N}` (`4(N−1)` bits) accepts 16 runs and is `×16` faster than one exact 16-hex literal (`4N` bits); OR-clauses divide the wait linearly.
 
+On this M4 Pro at roughly 2 GH/s, that means `x{10}` ≈ 35 s, `x{12}` ≈ 2.4 h,
+`x{14}` ≈ 26 days, and `x{16}` ≈ 18 years. A single **fixed 14-hex string** is ~417 days,
+because it has no 16-way choice. Sixteen 14+-character targets are not a practical local run;
+8–10 characters are the useful demo range.
+
 ---
 
 ## Quick Start
@@ -118,7 +135,7 @@ Per-device times: **[`bench/README.md` §4](bench/README.md#4-cross-hardware-eta
 ```bash
 # 1. Build thin host + auto-detected GPU plugins (requires C++17 + libgcrypt)
 make -j
-make test                                              # Optional: 10,400+ offline assertions, no GPU needed
+make test                                              # Offline assertions; last run: 10,135 (count varies)
 
 # 2. Check available backends & pattern difficulty
 ./gpg-fingerprint-filter-gpu --device-info
@@ -139,6 +156,23 @@ docker run --rm --gpus all --user "$(id -u):$(id -g)" -v "$PWD/out:/out" \
 
 ---
 
+## What is verified
+
+| Area | Status |
+|---|---|
+| macOS Metal: P-384 / P-521 E2E, encryption subkey graft | tested |
+| macOS MoltenVK Vulkan: P-384 / P-521 E2E | tested |
+| Linux CUDA (Tesla T4): ed25519/cv25519/P-384 + representative v4/v5/v6 E2E | tested |
+| Linux CPU-only CMake + CTest | tested |
+| Windows GPU runtime | not tested |
+| Native AMD Vulkan | not tested (MoltenVK ≠ AMD) |
+| Docker CUDA with a real GPU | not tested |
+| RFC 9580 v6 with GnuPG 2.5.24 | not usable; GnuPG reports `INVALID_ALGO` |
+
+Exact commands, commits, and evidence levels are in [`docs/FACTS.md`](docs/FACTS.md).
+
+---
+
 ## Repository Structure & Documentation
 
 ```text
@@ -149,8 +183,8 @@ gpg-fingerprint-filter-gpu/
 │   └── backends/             # GpuDeviceRunner contract, dlopen registry & 4 compute runners
 ├── scripts/                  # Batch generation & legacy key-renaming shell helpers
 ├── tests/                    # Pure-CPU dialect simulators, plugin loader tests & SDK mock headers
-├── bench/                    # ABBA benchmark runner, Colab notebook & raw JSON measurements
-└── docs/                     # Focused topic guides & SVG visual assets
+├── bench/                    # ABBA runner, Colab notebook, raw JSON, experiments/
+└── docs/                     # User guides, FACTS/CHRONICLE, archive/, SVG assets
 ```
 
 | Topic | Guide |
@@ -160,6 +194,8 @@ gpg-fingerprint-filter-gpu/
 | **Importing v4 / v5 Keys & Binding Subkeys in GnuPG** (v6 via RFC 9580) | [`docs/gpg-import-guide.md`](docs/gpg-import-guide.md) |
 | **3-Layer Architecture, Fused Kernels & Plugin ABI** | [`docs/architecture.md`](docs/architecture.md) |
 | **Benchmark Harnesses, Raw Logs & Ablation Records** | [`bench/README.md`](bench/README.md) |
+| **Current Facts & Evidence Levels** | [`docs/FACTS.md`](docs/FACTS.md) |
+| **Experiment Timeline (append-only)** | [`docs/CHRONICLE.md`](docs/CHRONICLE.md) |
 
 ---
 

@@ -1,0 +1,125 @@
+{
+  "backend": "vulkan",
+  "results": [
+    {
+      "algorithm": "ed25519",
+      "backend": "vulkan",
+      "variant_a": [],
+      "variant_b": [],
+      "warmup_a": 3490000000.0,
+      "warmup_b": 3510000000.0,
+      "a_samples": [
+        3830000000.0,
+        3840000000.0,
+        3870000000.0,
+        3870000000.0
+      ],
+      "b_samples": [
+        3860000000.0,
+        3850000000.0,
+        3870000000.0,
+        3860000000.0
+      ],
+      "a_median": 3855000000.0,
+      "b_median": 3860000000.0,
+      "ratio_a_over_b": 0.9987046632124352,
+      "therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
+    },
+    {
+      "algorithm": "nistp384",
+      "backend": "vulkan",
+      "variant_a": [],
+      "variant_b": [],
+      "warmup_a": 1530000000.0,
+      "warmup_b": 1550000000.0,
+      "a_samples": [
+        1560000000.0,
+        1570000000.0,
+        1570000000.0,
+        1560000000.0
+      ],
+      "b_samples": [
+        1570000000.0,
+        1570000000.0,
+        1570000000.0,
+        1570000000.0
+      ],
+      "a_median": 1565000000.0,
+      "b_median": 1570000000.0,
+      "ratio_a_over_b": 0.9968152866242038,
+      "therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
+    },
+    {
+      "algorithm": "nistp521",
+      "backend": "vulkan",
+      "variant_a": [],
+      "variant_b": [],
+      "warmup_a": 823860000.0,
+      "warmup_b": 784660000.0,
+      "a_samples": [
+        854620000.0,
+        833150000.0,
+        835320000.0,
+        854800000.0
+      ],
+      "b_samples": [
+        833900000.0,
+        836710000.0,
+        832790000.0,
+        833570000.0
+      ],
+      "a_median": 844970000.0,
+      "b_median": 833735000.0,
+      "ratio_a_over_b": 1.0134755048066832,
+      "therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
+    },
+    {
+      "algorithm": "ed448",
+      "backend": "vulkan",
+      "variant_a": [],
+      "variant_b": [],
+      "warmup_a": 588820000.0,
+      "warmup_b": 586760000.0,
+      "a_samples": [
+        594370000.0,
+        594400000.0,
+        589860000.0,
+        594210000.0
+      ],
+      "b_samples": [
+        590710000.0,
+        594290000.0,
+        594450000.0,
+        594540000.0
+      ],
+      "a_median": 594290000.0,
+      "b_median": 594370000.0,
+      "ratio_a_over_b": 0.9998654037047631,
+      "therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
+    },
+    {
+      "algorithm": "ed25519-v6",
+      "backend": "vulkan",
+      "variant_a": [],
+      "variant_b": [],
+      "warmup_a": 1180000000.0,
+      "warmup_b": 1170000000.0,
+      "a_samples": [
+        1230000000.0,
+        1230000000.0,
+        1230000000.0,
+        1230000000.0
+      ],
+      "b_samples": [
+        1230000000.0,
+        1230000000.0,
+        1200000000.0,
+        1200000000.0
+      ],
+      "a_median": 1230000000.0,
+      "b_median": 1215000000.0,
+      "ratio_a_over_b": 1.0123456790123457,
+      "therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded"
+    }
+  ]
+}

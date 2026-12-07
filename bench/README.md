@@ -2,7 +2,10 @@
 
 [Back to README](../README.md) · [User Docs](../docs/INDEX.md)
 
-This directory holds **benchmark harnesses, raw JSON measurements (`bench/results/`), and ablation records** — kept separate from user reference documentation under [`docs/`](../docs/INDEX.md).
+This directory holds **benchmark harnesses, raw JSON measurements (`bench/results/`), and
+experiment records (`bench/experiments/`)** — kept separate from user reference documentation
+under [`docs/`](../docs/INDEX.md). Current facts and the append-only experiment timeline live in
+[`docs/FACTS.md`](../docs/FACTS.md) and [`docs/CHRONICLE.md`](../docs/CHRONICLE.md).
 
 ---
 
@@ -61,11 +64,22 @@ Apple M4 Pro columns report **sequential 3-run medians on AC Power** ([`local-m4
 | `brainpool256` / `*ecdh` | v4 · 2×SHA-1 | `~9.0 ms` | **3.33 / 3.27 GH/s** | **1.89 / 2.04 GH/s** | — |
 | `brainpool384` / `*ecdh` | v4 · 2 / 3×SHA-1 | `~13.9 ms` | **3.32 / 2.30 GH/s** | **1.96 / 1.34 GH/s** | — |
 | `brainpool512` / `*ecdh` | v4 · 3×SHA-1 | `~19.7 ms` | **2.29 / 2.30 GH/s** | **1.34 / 1.36 GH/s** | — |
-| `rsa2048` | v4 · 5×SHA-1 | `~40 ms` | **0.85 GH/s** | **0.79 GH/s** | 23.5 MH/s |
+| `rsa2048` (`rsa`) | v4 · 5×SHA-1 | `~40 ms` | **0.85 GH/s** | **0.79 GH/s** | 23.5 MH/s |
 | `rsa3072` | v4 · 7×SHA-1 | `~306 ms` | **0.28 GH/s** | **0.56 GH/s** | — |
-| `rsa4096` (`rsa`) | v4 · 9×SHA-1 | `~384 ms` | **0.113 GH/s** | **0.324 GH/s** | 5.51 MH/s |
+| `rsa4096` | v4 · 9×SHA-1 | `~384 ms` | **0.113 GH/s** | **0.324 GH/s** | 5.51 MH/s |
 | `ed448` / `cv448` (`x448`) | v5 · 2×SHA-256 | `~3.8 / 5.2 ms` | **1.31 / 1.26 GH/s** | **0.77 / 0.76 GH/s** | 24.3 MH/s |
 | `ed25519-v6` / `x25519-v6` | v6 · 1×SHA-256 | `8.4 / 7.0 µs` | **2.30 / 2.30 GH/s** | **1.31 / 1.32 GH/s** | 47.0 MH/s |
+
+**2026-12-08 representative ABBA medians** (M4 Pro, 8 s samples, 2 sequences; raw JSON:
+`bench/results/local-m4pro-{metal,vulkan}-abba-20261208.json`):
+
+| Algorithm | Metal | Vulkan (subgroup off) |
+|---|---:|---:|
+| `ed25519` | 3.805 GH/s | 3.855 GH/s |
+| `nistp384` | 2.090 GH/s | 1.565 GH/s |
+| `nistp521` | 1.415 GH/s | 0.845 GH/s |
+| `ed448` | 0.780 GH/s | 0.594 GH/s |
+| `ed25519-v6` | 1.340 GH/s | 1.230 GH/s |
 
 ---
 

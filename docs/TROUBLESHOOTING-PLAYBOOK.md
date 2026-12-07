@@ -20,7 +20,7 @@
 | 算法/性能文档看不懂 | README/bench/CLI 与代码是否一致 | 直接补文档、表格和例子；不要只解释一句 | 用户能按文档复现；代码/文档一致 | `[H] 2026-11-30 [omp:01a22cf7]`；`2026-11-29 [omp:01a224fc]` |
 | Slang 与手写路径比较 | 是否同一内核/同一模式/同一基线 | 不再讨论谁更好、不再做归因；按既定方向推进，manual 仅作 control | 不再把优劣结论写进规格 | `[H] 2026-12-04 11:46 [omp:01a23c4a]` |
 | unroll 分支是否要审 | 用户是否明确要求审 | 用户已说没必要；直接合入主干并推送 | `master` 指向合并提交；测试通过 | `[H] 2026-12-04 [omp:01a23c4a]` |
-| Slang 分支与 master 冲突 | `vulkan_runner.cpp` 的 external-SPIR-V 与 subgroup fallback；`docs/INDEX.md` | 手工合并：保留 `subgroup_supported_`，保留 12-byte push constants/grid_stride；不要整文件替换 | 构建通过；A/B/覆盖测试通过 | `[E] 2026-12-04`（工程处置，见 `docs/vulkan-subgroup-early-exit.md`） |
+| Slang 分支与 master 冲突 | `vulkan_runner.cpp` 的 external-SPIR-V 与 subgroup fallback；`docs/INDEX.md` | 手工合并：保留 `subgroup_supported_`，保留 12-byte push constants/grid_stride；不要整文件替换 | 构建通过；A/B/覆盖测试通过 | `[E] 2026-12-04`（工程处置，见 `bench/experiments/vulkan-subgroup-early-exit.md`） |
 | 覆盖率/正确性声明无法复现 | 检查测试脚本是否真的生成对应 predicate | 能复现的写成脚本；不能复现的标为历史/临时，不冒充可重跑测试 | 脚本返回 0 或明确标历史 | `[E] 2026-12-04`（`experiments/slang/ab/fullhash.sh`） |
 
 ## 3. 已证伪路径与禁区（不要再走回头路）

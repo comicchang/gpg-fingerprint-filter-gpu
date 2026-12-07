@@ -6,6 +6,10 @@
 
 Only a **C++17 compiler** and **`libgcrypt`** development headers are required. GPU SDKs are optional and auto-detected at build time; missing drivers or SDKs never block building or running the host binary.
 
+Buildable is not the same as runtime-verified. This repo has real E2E evidence for macOS Metal,
+macOS MoltenVK Vulkan, Linux CPU, and a Tesla T4 CUDA run. Windows GPU runtime, native AMD Vulkan,
+and Docker with a real GPU are **not yet verified**; see [`FACTS.md`](FACTS.md).
+
 | Platform / Backend | Required Packages / SDK |
 |---|---|
 | **Ubuntu / Debian** | `sudo apt install build-essential pkg-config libgcrypt20-dev` |

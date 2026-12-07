@@ -14,7 +14,7 @@ Matched keys are verified on the CPU and written atomically (`O_EXCL` / `CREATE_
 
 | Flag | Description | Default |
 |---|---|---|
-| `-a, --algorithm <ALGO>` | Target key algorithm (case-insensitive, `-`/`_` ignored; `-a list` prints all 22) | `rsa` (`rsa4096`) |
+| `-a, --algorithm <ALGO>` | Target key algorithm (case-insensitive, `-`/`_` ignored; `-a list` prints all 22) | `rsa` (RSA-2048; alias of `rsa2048`) |
 | `--backend <NAME>` | `auto`, `cuda`, `metal`, `vulkan` (`vk`), or `cpu` | `auto` |
 | `-d, --device <IDS\|all>` | Comma-separated device ordinals (`0`, `0,1`) or `all` | `0` |
 | `-b, --base-time <TIME>` | Upper timestamp bound: `0`/`now`, UNIX epoch, or `YYYY-MM-DD` | `now` |
@@ -25,6 +25,10 @@ Matched keys are verified on the CPU and written atomically (`O_EXCL` / `CREATE_
 | `--distinct-vars` | Require different backref letters (`g-z`) to match distinct hex digits (`x != y`) | off |
 | `-j, --gpg-thread <N>` | CPU worker threads generating candidate keypairs | `# of CPUs` |
 | `-w, --thread-per-block <N>` | GPU block / threadgroup size (multiple of 32 in `32..1024`) | `256` |
+
+> P-384 ECDH is `nistp384ecdh` (also `nistp384ecdh`). It is **not** accepted by
+> `--primary-key`: save the raw subkey and graft it with GnuPG's keygrip workflow
+> (`docs/gpg-import-guide.md` §2).
 
 ### Inspection & Tuning Options
 

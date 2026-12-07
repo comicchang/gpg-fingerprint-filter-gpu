@@ -22,6 +22,10 @@ src/
     └── vulkan_runner.cpp       # Vulkan 1.1 Compute GLSL 4.50 -> SPIR-V JIT plugin
 ```
 
+SHA-256 multi-block jobs (1..48 padded blocks) are implemented; the design and synthetic tests
+are in [`sha256-multiblock-preimage.md`](sha256-multiblock-preimage.md). This is preimage work,
+not PQC key support.
+
 **Strict Dependency Direction**: `src/core/` has zero dependency on any GPU header or backend runner. The host binary links only `libgcrypt`, `pthread`, and `libdl`; every GPU SDK dependency (`libcuda`, `libnvrtc`, `Metal.framework`, `libvulkan`) is isolated inside its own `backends/libgpg_backend_<name>.{dylib,so,dll}` module.
 
 ---

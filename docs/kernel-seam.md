@@ -48,7 +48,7 @@ struct KernelArtifact {
 - `--dump-kernel` byte-identical for the existing Vulkan cases and all four dialects.
 - Existing source-text assertions stay green.
 - No ABI bump; no CLI change; no new runtime dependency.
-- `make check` (current baseline: 10,597 assertions).
+- `make check` (current baseline; exact assertion count lives in [`FACTS.md`](FACTS.md)).
 - If external SPIR-V is enabled: SHA-256/SPIR-V validation plus a negative stale-kernel test.
 
 ## Deferred
@@ -56,5 +56,5 @@ struct KernelArtifact {
 - **P1.5**: manifest/Slang provider. No consumer; defer until native/CI shader compile time or
   an offline codegen requirement is measured.
 - **P3**: native AMD/NVIDIA Vulkan validation is a P0 merge gate (protocol in
-  `vulkan-subgroup-early-exit.md`); 4-way CUDA ILP stays standalone until Ada/Blackwell hardware
+  `bench/experiments/vulkan-subgroup-early-exit.md`); 4-way CUDA ILP stays standalone until Ada/Blackwell hardware
   exists.

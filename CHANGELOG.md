@@ -18,7 +18,7 @@ All notable changes to `gpg-fingerprint-filter-gpu` are documented in this file.
   `ed25519` 0.70–0.74 → 3.76–3.88 GH/s (~5.2×), `rsa2048` ~444 → 760 MH/s (~1.7×),
   SHA-256 v6 1.18 GH/s / v5 566 MH/s. The subgroup early-exit (+6.64% before unrolling) is
   neutral/slightly negative after unrolling on MoltenVK; native AMD/NVIDIA validation is still
-  pending. See [`docs/vulkan-explicit-unroll.md`](docs/vulkan-explicit-unroll.md).
+  pending. See [`bench/experiments/vulkan-explicit-unroll.md`](bench/experiments/vulkan-explicit-unroll.md).
 - **Modular Source & Docs Layout**: Reorganized root sources into `src/main.cpp`, `src/core/`, `src/backends/`, and `scripts/` (with Make objects isolated in `build/obj/`). Separated user reference guides (`docs/`) from benchmark and ablation records ([`bench/README.md`](bench/README.md)).
 - **Kernel & Pipeline Defaults**: Fixed Apple Metal `#pragma clang loop unroll(full)` codegen (`4.83×` Ed25519 speedup), calibrated Round-75 early-exit `auto` policy, set single-slot execution (`GPG_PIPELINE_SLOTS=1`) as default, and moved kernel/pipeline ablation switches (`GPG_CUDA_USE_LOP3`, `GPG_CUDA_USE_FUNNEL`, `GPG_UNROLL_EXTRA_CHUNKS`, `GPG_EARLY_EXIT_MODE`, `GPG_PIPELINE_SLOTS`) to zero-overhead compile-time macros.
 
@@ -30,7 +30,7 @@ All notable changes to `gpg-fingerprint-filter-gpu` are documented in this file.
   default is off because the post-unroll MoltenVK A/B is neutral; native AMD/NVIDIA validation
   is still pending. Pre-unroll MoltenVK A/B: `ed25519` +6.64%, `cv25519` +0.29% (noise),
   `rsa2048` +1.31% (≈1σ); see
-  [`docs/vulkan-subgroup-early-exit.md`](docs/vulkan-subgroup-early-exit.md).
+  [`bench/experiments/vulkan-subgroup-early-exit.md`](bench/experiments/vulkan-subgroup-early-exit.md).
 - **Multi-Backend Plugin Architecture**: Thin host binary (`libgcrypt` + `pthread` + `dl`) with built-in multi-threaded `cpu` fallback and hot-loadable GPU plugins (`cuda`, `metal`, `vulkan`).
 - **Cross-Platform Build & CI**: `src/core/platform_compat.hpp`, `CMakeLists.txt` (Linux, macOS, Windows MSYS2/MSVC), header-less `-Werror` Vulkan mocks (`make check`), fast PR CI, and release cross-platform/GHCR workflows.
 - **OpenPGP v5 & v6 Support**: RFC 9580 v6 (`ed25519-v6`, `x25519-v6`) and LibrePGP v5 (`ed448`, `cv448`) 64-hex SHA-256 search with `--primary-key` subkey binding.
