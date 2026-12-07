@@ -11,7 +11,7 @@ from more independent lanes, but the extra live state could cost occupancy.
 
 ## Measured (Godbolt nvcc, no NVIDIA GPU)
 
-Source: [`bench/experiments/cuda-4way/sha1_4way.cu`](../bench/experiments/cuda-4way/sha1_4way.cu)
+Source: [`cuda-4way/sha1_4way.cu`](cuda-4way/sha1_4way.cu)
 (same round macros, job layout and Round-75 early exit as the production kernel, four lanes A/B/C/D).
 
 `-Xptxas=-v`:

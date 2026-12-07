@@ -40,7 +40,7 @@ un-unrolled shader and is not additive here. Native AMD/NVIDIA Vulkan remains th
 for keeping subgroup early-exit enabled by default.
 
 Verified:
-- `make check`: **10,597 assertions**, including the GLSL→SPIR-V compile and CPU shim for
+- `make check`: passes (see [`docs/FACTS.md`](../../docs/FACTS.md) for the current count), including the GLSL→SPIR-V compile and CPU shim for
   `vk_ed25519`, `vk_cv25519_2chunk`, `vk_rsa2048_5chunk`, SHA-256 v5/v6, and subgroup paths.
 - 16-bit `beef` match found and host-verified on ed25519 (subgroup off/on), rsa2048,
   ed25519-v6, ed448.

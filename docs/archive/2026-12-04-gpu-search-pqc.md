@@ -21,7 +21,7 @@
 
 ## P0：Vulkan 显式展开（已完成）
 
-详见 [`docs/vulkan-explicit-unroll.md`](vulkan-explicit-unroll.md)。根因是 shaderc/glslang 对生成的
+详见 [`bench/experiments/vulkan-explicit-unroll.md`](../../bench/experiments/vulkan-explicit-unroll.md)。根因是 shaderc/glslang 对生成的
 Vulkan SHA-1/SHA-256 不认 `#pragma unroll`，SPIR-V 保留动态 `i` 索引；Metal 也踩过同一个坑
 （`pattern_compiler.cpp` 的 `#pragma clang loop unroll(full)`，约 4.7×）。
 
@@ -71,14 +71,14 @@ midstate 基本无效；这是 OpenPGP 格式决定的，不是实现问题。�
 SHA-1 的 `out4 = e79 = a75`；在 75 轮之前任一输出字都不定型。当前的 Round-75 h4 gate 已经贴着这个下界。
 能做的只有：更便宜的 h4 check、subgroup 收敛/跳过、以及让候选过滤更早（但不会早于 75 轮）。
 
-- 来源：本仓库 [`docs/vulkan-subgroup-early-exit.md`](vulkan-subgroup-early-exit.md)；GPU near-collision
+- 来源：本仓库 [`bench/experiments/vulkan-subgroup-early-exit.md`](../../bench/experiments/vulkan-subgroup-early-exit.md)；GPU near-collision
   搜索中的 partial-round 淘汰先例：[sha1_gpu_nearcollisionattacks](https://github.com/cr-marcstevens/sha1_gpu_nearcollisionattacks)。
 
 ### 5. 4-way ILP 值得在 Ada/Blackwell 实测，但不要盲上
 
 现有 2-way ILP 在 T4 已到 88–93% INT32 发射上限；4-way 独立 kernel 编译 0 spill，但 95/95/92 寄存器
 （2-way 是 40/40/56），推断占用率降到 21 warps。Ada/Blackwell 的统一/双 INT32 管线可能受益，但也可能
-因 occupancy 下降而回退；必须真机 A/B。仓库已有独立研究：[`docs/cuda-4way-ilp-ablation.md`](cuda-4way-ilp-ablation.md)。
+因 occupancy 下降而回退；必须真机 A/B。仓库已有独立研究：[`bench/experiments/cuda-4way-ilp-ablation.md`](../../bench/experiments/cuda-4way-ilp-ablation.md)。
 
 ### 6. 指令级：LOP3/SHF 已到位，别迷信“强制 LOP3”
 
