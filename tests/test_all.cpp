@@ -1862,7 +1862,9 @@ void test_backend_plugin_hotload() {
     }
 
     const std::string dir = "/tmp/gpg_plugin_test_" + std::to_string(platform_compat::process_id());
-    std::system(("rm -rf '" + dir + "' && mkdir -p '" + dir + "'").c_str());
+    const int setup_rc =
+        std::system(("rm -rf '" + dir + "' && mkdir -p '" + dir + "'").c_str());
+    check(setup_rc == 0, "plugin test directory setup succeeds");
     const std::string ext =
 #if defined(__APPLE__)
         ".dylib";
@@ -1993,7 +1995,8 @@ extern "C" const GpuBackendPluginV1 *gpg_filter_backend_v1() {
     check(std::find(after.begin(), after.end(), "fake") == after.end(),
           "the fake plugin is gone after the reload");
 
-    (void)std::system(("rm -rf '" + dir + "'").c_str());
+    const int cleanup_rc = std::system(("rm -rf '" + dir + "'").c_str());
+    check(cleanup_rc == 0, "plugin test directory cleanup succeeds");
 }
 #endif // !_WIN32
 
