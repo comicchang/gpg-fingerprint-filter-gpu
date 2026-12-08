@@ -263,6 +263,20 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
             throw std::runtime_error(std::string("cuModuleGetFunction failed: ") +
                                      cuGetErrorName_wrapper(fn_res));
         }
+        int regs = 0, local_bytes = 0, occ_blocks = 0;
+        const CUresult reg_res =
+            cuFuncGetAttribute(&regs, CU_FUNC_ATTRIBUTE_NUM_REGS, ck.func);
+        const CUresult lmem_res =
+            cuFuncGetAttribute(&local_bytes, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, ck.func);
+        const CUresult occ_res = cuOccupancyMaxActiveBlocksPerMultiprocessor(
+            &occ_blocks, ck.func, thread_per_block_, 0);
+        if (reg_res == CUDA_SUCCESS && lmem_res == CUDA_SUCCESS && occ_res == CUDA_SUCCESS)
+            std::fprintf(stderr,
+                         "cuda: regs=%d lmem=%d occ_blocks=%d block=%u grid=%llu\n",
+                         regs, local_bytes, occ_blocks, thread_per_block_,
+                         static_cast<unsigned long long>(grid_blocks_));
+        else
+            std::fprintf(stderr, "cuda: occupancy query failed\\n");
         const std::string arch = cand.flag.substr(6); // strip "-arch="
         info_.detail = "CC " + std::to_string(cc_major_) + "." + std::to_string(cc_minor_) + ", " +
                        std::to_string(sm_count_) + " SMs, target " + arch;
