@@ -13,4 +13,4 @@ body:
     id: acceptance
     attributes:
       label: Acceptance Criteria
-      description: How should this be tested in offline CPU tests (`make test`) and with GnuPG?
+      description: How should this be tested in offline CPU tests (`ctest`) and with GnuPG?

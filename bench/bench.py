@@ -128,7 +128,9 @@ def make_env(cuda_path: str) -> dict[str, str]:
 
 def build(repo: str, cuda_path: str) -> None:
     jobs = str(max(1, os.cpu_count() or 1))
-    sh(["make", "-j", jobs], cwd=repo, timeout=900)
+    build_dir = os.path.join(repo, "build")
+    sh(["cmake", "-S", repo, "-B", build_dir, "-DCMAKE_BUILD_TYPE=Release"], cwd=repo, timeout=900)
+    sh(["cmake", "--build", build_dir, "-j", jobs], cwd=repo, timeout=900)
 
 
 def build_baseline(repo: str, cuda_path: str) -> str | None:
@@ -231,7 +233,7 @@ def main() -> int:
     cuda_path = args.cuda_path
     env = make_env(cuda_path)
     build(repo, cuda_path)
-    current_bin = os.path.join(repo, "gpg-fingerprint-filter-gpu")
+    current_bin = os.path.join(repo, "build", "gpg-fingerprint-filter-gpu")
     if not os.access(current_bin, os.X_OK):
         print("current build produced no binary", file=sys.stderr)
         return 2

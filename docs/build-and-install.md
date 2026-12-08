@@ -1,83 +1,60 @@
-# Build, Installation & Docker Guide
+# Build and Install
 
-[Back to README](../README.md) · [Docs Index](INDEX.md)
+[Back to README](../README.md)
 
-## 1. System Dependencies
+CMake is the only build entry point. The host binary links `libgcrypt`, `pthread`, and `libdl`;
+GPU backends are optional plugins.
 
-Only a **C++17 compiler** and **`libgcrypt`** development headers are required. GPU SDKs are optional and auto-detected at build time; missing drivers or SDKs never block building or running the host binary.
+## Dependencies
 
-Buildable is not the same as runtime-verified. This repo has real E2E evidence for macOS Metal,
-macOS MoltenVK Vulkan, Linux CPU, and a Tesla T4 CUDA run. Windows GPU runtime, native AMD Vulkan,
-and Docker with a real GPU are **not yet verified**; see [`FACTS.md`](FACTS.md).
-
-| Platform / Backend | Required Packages / SDK |
+| Platform / backend | Packages |
 |---|---|
-| **Ubuntu / Debian** | `sudo apt install build-essential pkg-config libgcrypt20-dev` |
-| **Arch Linux** | `sudo pacman -S base-devel pkgconf libgcrypt` |
-| **macOS (Apple Silicon / Intel)** | `brew install libgcrypt pkg-config` + Xcode Command Line Tools (`Metal` is bundled with macOS; no `metallib` offline toolchain needed) |
-| **Windows (MSYS2 MinGW64)** | `pacman -S mingw-w64-x86_64-{gcc,cmake,ninja,pkgconf,libgcrypt}` |
-| **Windows (MSVC + vcpkg)** | `vcpkg install libgcrypt:x64-windows` + CMake `-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake` (keep executable and `backends/` on an ASCII path) |
-| **NVIDIA CUDA (optional)** | CUDA Toolkit (`libcuda` + `libnvrtc`; CUDA 11.1+, CUDA 12.8+ for native Blackwell `sm_120`, older toolkits auto-fallback to PTX) |
-| **Vulkan 1.1 Compute (optional)** | `libvulkan-dev` (or LunarG `VULKAN_SDK`) + `libshaderc-dev` or `glslang-tools` (`glslangValidator` on `PATH`) |
+| Ubuntu / Debian | `build-essential cmake pkg-config libgcrypt20-dev` |
+| Arch Linux | `base-devel cmake pkgconf libgcrypt` |
+| macOS | `brew install libgcrypt pkg-config`; Xcode Command Line Tools |
+| Windows MSYS2 | `mingw-w64-x86_64-{gcc,cmake,ninja,pkgconf,libgcrypt}` |
+| Windows MSVC | `vcpkg install libgcrypt:x64-windows` plus the vcpkg toolchain file |
+| CUDA (optional) | CUDA Toolkit (`libcuda`, `libnvrtc`) |
+| Vulkan (optional) | Vulkan loader + headers; `glslangValidator` or shaderc |
 
----
-
-## 2. Build with Make (Linux & macOS)
+## Configure, build, test
 
 ```bash
-make -j            # Build thin host binary + all auto-detected GPU plugins under ./backends/
-make info          # Print detected SDKs, flags, and plugin targets
-make test          # Run pure-CPU verification suite (all 3 GPU dialects + CPU runner + dlopen ABI)
-make check         # Run make test + Vulkan / ablation mock -Werror builds
-```
-
-### Plugin vs Static Build
-
-By default, `./gpg-fingerprint-filter-gpu` links only `libgcrypt`, `pthread`, and `libdl`, embedding the zero-dependency `cpu` fallback. Detected GPU backends are compiled into `./backends/libgpg_backend_<name>.{dylib,so}` and hot-loaded at run time:
-
-- **Select specific backend(s) at build time**:
-  ```bash
-  make BACKEND=cpu
-  make BACKEND=cuda CUDA_PATH=/usr/local/cuda
-  make BACKEND=vulkan
-  ```
-- **Single static binary (no `backends/` directory)**:
-  ```bash
-  make STATIC_BACKENDS=1
-  ```
-- **Plugin search path at run time**: `$GPG_FILTER_BACKEND_DIR` → `<exe_dir>/backends` → `./backends`.
-
----
-
-## 3. Build with CMake (Linux, macOS & Windows)
-
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-Plugin modules are emitted into `build/backends/` (`libgpg_backend_<name>.dylib`/`.so` on POSIX, `gpg_backend_<name>.dll` on Windows). Pass `-DGPG_STATIC_BACKENDS=ON` for a single static binary, or `-DENABLE_<BACKEND>=OFF` (`CUDA`, `METAL`, `VULKAN`) to disable specific plugins.
-
----
-
-## 4. Run with Docker (NVIDIA Container Toolkit)
-
-Pre-built images based on CUDA 12.8 (`sm_75` Turing through `sm_120` Blackwell) are published to GitHub Container Registry:
+CPU-only build:
 
 ```bash
-docker pull ghcr.io/comicchang/gpg-fingerprint-filter-gpu:latest
+cmake -S . -B build-cpu \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DENABLE_CUDA=OFF -DENABLE_METAL=OFF -DENABLE_VULKAN=OFF
+cmake --build build-cpu --parallel
+ctest --test-dir build-cpu --output-on-failure
+```
 
+GPU SDKs are detected at configure time. Missing SDKs never block the host or CPU backend.
+
+## Backend plugins
+
+By default, detected GPU backends are built as plugins under `build/backends/` and loaded at run
+time. The host checks:
+
+1. `$GPG_FILTER_BACKEND_DIR`
+2. `<exe_dir>/backends`
+3. `./backends`
+
+To build a single static binary, pass `-DGPG_STATIC_BACKENDS=ON`. To disable a backend, pass
+`-DENABLE_CUDA=OFF`, `-DENABLE_METAL=OFF`, or `-DENABLE_VULKAN=OFF`.
+
+## Run
+
+```bash
 mkdir -m 0700 -p out
-docker run --rm --gpus all --user "$(id -u):$(id -g)" \
-  -v "$PWD/out:/out" \
-  ghcr.io/comicchang/gpg-fingerprint-filter-gpu:latest \
-  -a ed25519 -t 2y "x{8}|(xy){4}" /out
+./build/gpg-fingerprint-filter-gpu --backend cpu -a nistp384 "deadbeef" ./out
 ```
 
-Build locally (or pin an older CUDA toolkit to match older host drivers):
-
-```bash
-docker build -t gpg-fingerprint-filter-gpu .
-docker build --build-arg CUDA_VERSION=12.4.1 --build-arg CUDA_PKG_VER=12-4 -t gpg-fingerprint-filter-gpu .
-```
+Use `--device-info` to see which plugins and devices the host can load. The output files contain
+unprotected secret-key packets; read [Importing and binding keys](gpg-import-guide.md) before use.

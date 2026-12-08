@@ -13,7 +13,7 @@
 ## Checklist
 
 - [ ] No private keys, hardcoded user paths (`/Users/`, `/home/`), or unapproved binaries are included.
-- [ ] `make clean && make test` passes locally.
+- [ ] `cmake --build build-cpu` and `ctest --test-dir build-cpu` pass locally.
 - [ ] `git diff --check` is clean.
 - [ ] (Optional) My GPU fans spun up responsibly and no real private keys were harmed.
 

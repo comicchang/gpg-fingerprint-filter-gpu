@@ -1,6 +1,6 @@
 # Importing & Binding Keys in GnuPG
 
-[Back to README](../README.md) · [Docs Index](INDEX.md)
+[Back to README](../README.md)
 
 > **Security first**: Generated `.gpg` files store unencrypted secret key packets (`s2k = 0`, mode `0600`) with a temporary `NONAME` User ID so timestamps can be searched rapidly. Right after importing into GnuPG, **add your real User ID, remove `NONAME`, and set a strong passphrase (`passwd`)**.
 

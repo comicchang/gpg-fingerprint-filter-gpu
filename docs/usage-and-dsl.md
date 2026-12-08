@@ -1,6 +1,6 @@
 # CLI Usage & Pattern DSL Reference
 
-[Back to README](../README.md) · [Docs Index](INDEX.md)
+[Back to README](../README.md)
 
 ## 1. Command-Line Synopsis
 

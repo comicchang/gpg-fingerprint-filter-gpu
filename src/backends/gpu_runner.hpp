@@ -126,7 +126,7 @@ std::vector<u32> collect_matched_timestamps(const std::vector<u32> &offsets, u32
 #define GPG_FILTER_PLUGIN_ABI_VERSION (20u + static_cast<uint32_t>(GPG_PIPELINE_SLOTS))
 
 // Windows plugins must export the entry point explicitly; POSIX modules rely on default
-// visibility (the Makefile/CMake do not build with -fvisibility=hidden).
+// visibility (CMake does not build with -fvisibility=hidden).
 #if defined(_WIN32) && defined(GPG_FILTER_PLUGIN) && GPG_FILTER_PLUGIN
 #  define GPG_FILTER_PLUGIN_EXPORT __declspec(dllexport)
 #else

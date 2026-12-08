@@ -43,7 +43,7 @@ else()
     message(STATUS "libgcrypt: ${GPG_GCRYPT_LIBRARY}")
 endif()
 
-# ---- Backend auto-detection (mirrors the Makefile's ENABLE_* logic) --------------------------
+# ---- Backend auto-detection ---------------------------------------------------------------
 set(ENABLE_CPU ON CACHE BOOL "Portable multi-threaded CPU backend (always built)")
 
 if(APPLE AND NOT DEFINED ENABLE_METAL)

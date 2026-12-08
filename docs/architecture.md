@@ -1,6 +1,6 @@
 # Architecture & Kernel Design
 
-[Back to README](../README.md) · [Docs Index](INDEX.md)
+[Back to README](../README.md)
 
 ## 1. Three-Layer Modular Layout
 
@@ -21,10 +21,6 @@ src/
     ├── metal_runner.mm         # Apple Metal MSL runtime JIT plugin (Objective-C++ ARC)
     └── vulkan_runner.cpp       # Vulkan 1.1 Compute GLSL 4.50 -> SPIR-V JIT plugin
 ```
-
-SHA-256 multi-block jobs (1..48 padded blocks) are implemented; the design and synthetic tests
-are in [`sha256-multiblock-preimage.md`](sha256-multiblock-preimage.md). This is preimage work,
-not PQC key support.
 
 **Strict Dependency Direction**: `src/core/` has zero dependency on any GPU header or backend runner. The host binary links only `libgcrypt`, `pthread`, and `libdl`; every GPU SDK dependency (`libcuda`, `libnvrtc`, `Metal.framework`, `libvulkan`) is isolated inside its own `backends/libgpg_backend_<name>.{dylib,so,dll}` module.
 
@@ -47,7 +43,7 @@ Legacy GPU vanity tools run a two-stage pipeline that writes every 20-byte SHA-1
 
 ## 3. Backend Dialect Matrix
 
-All three GPU dialects are emitted from a single data-driven `KernelDialect` descriptor in [`src/core/pattern_compiler.cpp`](../src/core/pattern_compiler.cpp) and verified on every `make test` run via CPU simulation shims against `libgcrypt` ground truth:
+All three GPU dialects are emitted from a single data-driven `KernelDialect` descriptor in [`src/core/pattern_compiler.cpp`](../src/core/pattern_compiler.cpp) and verified on every `ctest` run via CPU simulation shims against `libgcrypt` ground truth:
 
 | Backend | Runtime JIT | Bitwise / Rotate Primitives | Unroll Directive | Round-75 Ballot |
 |---|---|---|---|---|

@@ -14,10 +14,11 @@ Thank you for contributing to `gpg-fingerprint-filter-gpu`!
 Run the offline verification suite (requires zero GPU hardware):
 
 ```bash
-make clean && make check
-make -j
-cmake -S . -B build-cmake -G Ninja && cmake --build build-cmake && ctest --test-dir build-cmake --output-on-failure
-rm -rf build-cmake
+cmake -S . -B build-cpu \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DENABLE_CUDA=OFF -DENABLE_METAL=OFF -DENABLE_VULKAN=OFF
+cmake --build build-cpu --parallel
+ctest --test-dir build-cpu --output-on-failure
 git diff --check
 ```
 

@@ -1,6 +1,6 @@
 // Apple Metal backend: runtime MSL JIT ([MTLDevice newLibraryWithSource:]) plus a dual-slot
 // MTLCommandBuffer async pipeline. No external .metallib and no MetalToolchain at run time.
-// Built only on Darwin (see Makefile); the CUDA backend lives in cuda_runner.cpp.
+// Built only on Darwin; the CUDA backend lives in cuda_runner.cpp.
 
 #include <algorithm>
 #include <cstddef>
