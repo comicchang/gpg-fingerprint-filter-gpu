@@ -62,32 +62,50 @@ Sha1KeyPrecomp build_sha1_precomp(const std::vector<uint8_t> &fpr_hash_packet) {
     Sha1KeyPrecomp out{};
     out.n_chunk = n_chunk;
 
-    // --- Chunk 0: compute Wbase[0..40] with W[1] = 0 ---
-    uint32_t w0[41];
+    // --- Chunk 0: compute Wbase[0..79] with W[1] = 0 ---
+    uint32_t w0[80];
     for (int i = 0; i < 16; i++)
         w0[i] = load_be32(static_cast<size_t>(i) * 4u);
     w0[1] = 0u; // W[1] is replaced by timestamp t on GPU
 
-    for (int i = 16; i <= 40; i++)
+    for (int i = 16; i < 80; i++)
         w0[i] = rotl32(w0[i - 3] ^ w0[i - 8] ^ w0[i - 14] ^ w0[i - 16], 1);
 
-    // Precompute Round 0 (depends only on W[0], which is constant across all timestamps)
-    uint32_t f0 = IV3 ^ (IV1 & (IV2 ^ IV3));
-    uint32_t temp0 = rotl32(IV0, 5) + f0 + IV4 + K0 + w0[0];
-    out.c0.a1 = temp0;
-    out.c0.b1 = IV0;
-    out.c0.c1 = rotl32(IV1, 30);
-    out.c0.d1 = IV2;
-    out.c0.e1 = IV3;
+    // Precompute Rounds 0..5 constant parts (W[0], W[2..5] are constant across all timestamps)
+    auto step_f0 = [](uint32_t b, uint32_t c, uint32_t d) { return d ^ (b & (c ^ d)); };
+    const uint32_t a1 = rotl32(IV0, 5) + step_f0(IV1, IV2, IV3) + IV4 + K0 + w0[0];
+    const uint32_t b1 = IV0;
+    const uint32_t c1 = rotl32(IV1, 30);
+    const uint32_t d1 = IV2;
+    const uint32_t e1 = IV3;
 
-    // Pre-add K0 to W[2..15]
-    for (int i = 2; i <= 15; i++)
-        out.c0.wk_2_15[i - 2] = w0[i] + K0;
+    out.c0.r1_base = rotl32(a1, 5) + step_f0(b1, c1, d1) + e1 + K0;
+    const uint32_t b2 = a1;
+    const uint32_t c2 = rotl32(b1, 30);
+    const uint32_t d2 = c1;
+    const uint32_t e2 = d1;
 
-    // Store Wbase[16..40]; for constant rounds 16,18,19,21,22,24 pre-add K[i] as well
-    for (int i = 16; i <= 40; i++) {
-        bool preadd_k = (i == 16 || i == 18 || i == 19 || i == 21 || i == 22 || i == 24);
-        out.c0.wbase_16_40[i - 16] = preadd_k ? (w0[i] + sha1_k(i)) : w0[i];
+    out.c0.r2_base = step_f0(b2, c2, d2) + e2 + K0 + w0[2];
+    const uint32_t c3 = rotl32(b2, 30);
+    const uint32_t d3 = c2;
+    const uint32_t e3 = d2;
+
+    out.c0.c3 = c3;
+    out.c0.d3 = d3;
+    out.c0.r3_ek = e3 + K0 + w0[3];
+    out.c0.r4_ek = d3 + K0 + w0[4];
+    out.c0.r5_ek = c3 + K0 + w0[5];
+
+    // Pre-add K0 to W[6..15]
+    for (int i = 6; i <= 15; i++)
+        out.c0.wk_6_15[i - 6] = w0[i] + K0;
+
+    // Store Wbase[16..79]; for rounds with zero GF(2) delta on W[1], pre-add K[i] as well
+    for (int i = 16; i < 80; i++) {
+        bool zero_delta = (i == 16 || i == 18 || i == 19 || i == 21 || i == 22 || i == 24 ||
+                           i == 27 || i == 28 || i == 30 || i == 34 || i == 40 || i == 42 ||
+                           i == 46 || i == 54 || i == 66 || i == 70 || i == 78);
+        out.c0.wbase_16_79[i - 16] = zero_delta ? (w0[i] + sha1_k(i)) : w0[i];
     }
 
     // --- Extra Chunks 1..n_chunk-1: completely independent of timestamp! ---
@@ -110,7 +128,16 @@ std::array<uint32_t, 5> sha1_eval_precomp_cpu(const Sha1KeyPrecomp &p, uint32_t 
     auto step_f1 = [](uint32_t b, uint32_t c, uint32_t d) { return b ^ c ^ d; };
     auto step_f2 = [](uint32_t b, uint32_t c, uint32_t d) { return (b & c) | (b & d) | (c & d); };
 
-    uint32_t a = p.c0.a1, b = p.c0.b1, c = p.c0.c1, d = p.c0.d1, e = p.c0.e1;
+    // Rounds 1..5 (constant-folded)
+    const uint32_t a2 = p.c0.r1_base + t;
+    const uint32_t a3 = rotl32(a2, 5) + p.c0.r2_base;
+    const uint32_t a4 = rotl32(a3, 5) + step_f0(a2, p.c0.c3, p.c0.d3) + p.c0.r3_ek;
+    const uint32_t c4 = rotl32(a2, 30);
+    const uint32_t a5 = rotl32(a4, 5) + step_f0(a3, c4, p.c0.c3) + p.c0.r4_ek;
+    const uint32_t c5 = rotl32(a3, 30);
+    const uint32_t a6 = rotl32(a5, 5) + step_f0(a4, c5, c4) + p.c0.r5_ek;
+    const uint32_t c6 = rotl32(a4, 30);
+    uint32_t a = a6, b = a5, c = c6, d = c5, e = c4;
 
     auto rnd0 = [&](uint32_t wk) {
         uint32_t tmp = rotl32(a, 5) + step_f0(b, c, d) + e + wk;
@@ -125,64 +152,94 @@ std::array<uint32_t, 5> sha1_eval_precomp_cpu(const Sha1KeyPrecomp &p, uint32_t 
         e = d; d = c; c = rotl32(b, 30); b = a; a = tmp;
     };
 
-    const uint32_t r1 = rotl32(t, 1);
-    const uint32_t r2 = rotl32(t, 2);
-    const uint32_t r3 = rotl32(t, 3);
-    const uint32_t r4 = rotl32(t, 4);
-    const uint32_t r5 = rotl32(t, 5);
-    const uint32_t r6 = rotl32(t, 6);
-    const uint32_t r7 = rotl32(t, 7);
-    const uint32_t r8 = rotl32(t, 8);
+    // Rounds 6..15 (pre-added K0)
+    for (int i = 0; i < 10; i++)
+        rnd0(p.c0.wk_6_15[i]);
 
-    // Round 1
-    rnd0(t + K0);
-    // Rounds 2..15 (pre-added K0)
-    for (int i = 2; i <= 15; i++)
-        rnd0(p.c0.wk_2_15[i - 2]);
-
-    const uint32_t *wb = p.c0.wbase_16_40;
-    // Rounds 16..19
+    const uint32_t *wb = p.c0.wbase_16_79;
+    // Rounds 16..79: full GF(2) linear schedule (zero rolling-window state)
     rnd0(wb[0]);
-    rnd0((wb[1] ^ r1) + K0);
+    rnd0((wb[1] ^ rotl32(t, 1)) + K0);
     rnd0(wb[2]);
     rnd0(wb[3]);
-    // Rounds 20..24
+    const uint32_t r2 = rotl32(t, 2);
     rnd1((wb[4] ^ r2) + K1);
     rnd1(wb[5]);
     rnd1(wb[6]);
+    const uint32_t r3 = rotl32(t, 3);
     rnd1((wb[7] ^ r3) + K1);
     rnd1(wb[8]);
-
-    // Rounds 25..40: populate rolling window w[0..15] while executing GF(2) direct rounds
-    uint32_t w[16];
-    w[9]  = wb[9]  ^ r2;           rnd1(w[9]  + K1);
-    w[10] = wb[10] ^ r4;           rnd1(w[10] + K1);
-    w[11] = wb[11];                rnd1(w[11] + K1);
-    w[12] = wb[12];                rnd1(w[12] + K1);
-    w[13] = wb[13] ^ r5;           rnd1(w[13] + K1);
-    w[14] = wb[14];                rnd1(w[14] + K1);
-    w[15] = wb[15] ^ r2 ^ r4;      rnd1(w[15] + K1);
-    w[0]  = wb[16] ^ r6;           rnd1(w[0]  + K1);
-    w[1]  = wb[17] ^ r2 ^ r3;      rnd1(w[1]  + K1);
-    w[2]  = wb[18];                rnd1(w[2]  + K1);
-    w[3]  = wb[19] ^ r7;           rnd1(w[3]  + K1);
-    w[4]  = wb[20] ^ r4;           rnd1(w[4]  + K1);
-    w[5]  = wb[21] ^ r4 ^ r6;      rnd1(w[5]  + K1);
-    w[6]  = wb[22] ^ r8;           rnd1(w[6]  + K1);
-    w[7]  = wb[23] ^ r4;           rnd1(w[7]  + K1);
-    w[8]  = wb[24];                rnd2(w[8]  + K2);
-
-    // Rounds 41..79: standard rolling window
-    for (int i = 41; i < 60; i++) {
-        uint32_t wi = rotl32(w[(i - 3) & 15] ^ w[(i - 8) & 15] ^ w[(i - 14) & 15] ^ w[i & 15], 1);
-        w[i & 15] = wi;
-        rnd2(wi + K2);
-    }
-    for (int i = 60; i < 80; i++) {
-        uint32_t wi = rotl32(w[(i - 3) & 15] ^ w[(i - 8) & 15] ^ w[(i - 14) & 15] ^ w[i & 15], 1);
-        w[i & 15] = wi;
-        rnd1(wi + K3);
-    }
+    rnd1((wb[9] ^ r2) + K1);
+    const uint32_t r4 = rotl32(t, 4);
+    rnd1((wb[10] ^ r4) + K1);
+    rnd1(wb[11]);
+    rnd1(wb[12]);
+    rnd1((wb[13] ^ rotl32(t, 5)) + K1);
+    rnd1(wb[14]);
+    rnd1((wb[15] ^ r2 ^ r4) + K1);
+    const uint32_t r6 = rotl32(t, 6);
+    rnd1((wb[16] ^ r6) + K1);
+    rnd1((wb[17] ^ r2 ^ r3) + K1);
+    rnd1(wb[18]);
+    const uint32_t r7 = rotl32(t, 7);
+    rnd1((wb[19] ^ r7) + K1);
+    rnd1((wb[20] ^ r4) + K1);
+    const uint32_t p4_6 = r4 ^ r6;
+    rnd1((wb[21] ^ p4_6) + K1);
+    const uint32_t r8 = rotl32(t, 8);
+    rnd1((wb[22] ^ r8) + K1);
+    rnd1((wb[23] ^ r4) + K1);
+    rnd2(wb[24]);
+    rnd2((wb[25] ^ r4 ^ rotl32(t, 9)) + K2);
+    rnd2(wb[26]);
+    rnd2((wb[27] ^ r6 ^ r8) + K2);
+    const uint32_t r10 = rotl32(t, 10);
+    rnd2((wb[28] ^ r10) + K2);
+    rnd2((wb[29] ^ r3 ^ r6 ^ r7) + K2);
+    rnd2(wb[30]);
+    const uint32_t r11 = rotl32(t, 11);
+    rnd2((wb[31] ^ r4 ^ r11) + K2);
+    const uint32_t p4_8 = r4 ^ r8;
+    rnd2((wb[32] ^ p4_8) + K2);
+    rnd2((wb[33] ^ p4_8 ^ r3 ^ rotl32(t, 5) ^ r10) + K2);
+    const uint32_t r12 = rotl32(t, 12);
+    rnd2((wb[34] ^ r12) + K2);
+    rnd2((wb[35] ^ r8) + K2);
+    rnd2((wb[36] ^ p4_6) + K2);
+    rnd2((wb[37] ^ p4_8 ^ rotl32(t, 13)) + K2);
+    rnd2(wb[38]);
+    rnd2((wb[39] ^ r7 ^ r10 ^ r12) + K2);
+    const uint32_t r14 = rotl32(t, 14);
+    rnd2((wb[40] ^ r14) + K2);
+    rnd2((wb[41] ^ p4_6 ^ r7 ^ r10 ^ r11) + K2);
+    rnd2((wb[42] ^ r8) + K2);
+    rnd2((wb[43] ^ p4_8 ^ rotl32(t, 15)) + K2);
+    const uint32_t p8_12 = r8 ^ r12;
+    rnd1((wb[44] ^ p8_12) + K3);
+    rnd1((wb[45] ^ p8_12 ^ r4 ^ r7 ^ r14) + K3);
+    const uint32_t r16 = rotl32(t, 16);
+    rnd1((wb[46] ^ r16) + K3);
+    const uint32_t p46812 = p4_6 ^ p8_12;
+    rnd1((wb[47] ^ p46812) + K3);
+    rnd1((wb[48] ^ r8) + K3);
+    rnd1((wb[49] ^ p46812 ^ r7 ^ rotl32(t, 17)) + K3);
+    rnd1(wb[50]);
+    rnd1((wb[51] ^ r14 ^ r16) + K3);
+    const uint32_t r18 = rotl32(t, 18);
+    rnd1((wb[52] ^ r8 ^ r18) + K3);
+    rnd1((wb[53] ^ r11 ^ r14 ^ rotl32(t, 15)) + K3);
+    rnd1(wb[54]);
+    rnd1((wb[55] ^ r12 ^ rotl32(t, 19)) + K3);
+    const uint32_t p12_16 = r12 ^ r16;
+    rnd1((wb[56] ^ p12_16) + K3);
+    rnd1((wb[57] ^ p12_16 ^ r18 ^ rotl32(t, 5) ^ r11 ^ rotl32(t, 13)) + K3);
+    const uint32_t r20 = rotl32(t, 20);
+    rnd1((wb[58] ^ r20) + K3);
+    rnd1((wb[59] ^ r8 ^ r16) + K3);
+    rnd1((wb[60] ^ r6 ^ r12 ^ r14) + K3);
+    rnd1((wb[61] ^ p8_12 ^ r16 ^ r7 ^ rotl32(t, 21)) + K3);
+    rnd1(wb[62]);
+    rnd1((wb[63] ^ r7 ^ r8 ^ rotl32(t, 15) ^ r18 ^ r20) + K3);
 
     uint32_t h0 = a + IV0;
     uint32_t h1 = b + IV1;

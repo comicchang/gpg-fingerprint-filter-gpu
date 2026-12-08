@@ -1492,7 +1492,9 @@ void test_generated_vulkan_kernel_on_cpu() {
                   tc.name + " uses a boolean do-while tail (GLSL has no int condition)");
             check(has_substr(vk, "const u32 SHA1_K0 = 0x5A827999u"), tc.name + " defines SHA-1 constants");
             check(has_substr(vk, "u32 rotl32(u32 x, u32 n) {"), tc.name + " emits the GLSL rotl32");
-            check(has_substr(vk, "u32 wA[16], wB[16];"), tc.name + " keeps the 2-way ILP lanes");
+            check(has_substr(vk, "RND0_2(") && has_substr(vk, "RND1_2(") &&
+                      !has_substr(vk, "u32 wA[16], wB[16];"),
+                  tc.name + " keeps 2-way ILP lanes without rolling window");
             check(has_substr(vk, "if (offA > 0xFFFFFFFFu - step) break;"),
                   tc.name + " guards the 32-bit grid-stride increment against wraparound");
             if (chunks > 1) {

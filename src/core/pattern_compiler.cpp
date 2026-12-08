@@ -994,9 +994,7 @@ static std::string sha1_round_macros(const char *do_tail) {
          "    u32 _tB = rotl32(aB, 5) + lop3_maj(bB, cB, dB) + eB + (wkB); \\\n"
          "    eA = dA; dA = cA; cA = rotl32(bA, 30); bA = aA; aA = _tA; \\\n"
          "    eB = dB; dB = cB; cB = rotl32(bB, 30); bB = aB; aB = _tB; \\\n"
-         "} " << do_tail << "\n\n"
-         "#define EXPAND_W(w, i) (w[(i)&15] = rotl32(lop3_xor3(w[((i)-3)&15], w[((i)-8)&15], "
-         "w[((i)-14)&15] ^ w[(i)&15]), 1))\n";
+         "} " << do_tail << "\n";
     return m.str();
 }
 
@@ -1852,9 +1850,9 @@ struct MatchBuffer {
 };
 
 struct Chunk0Args {
-    u32 a1, b1, c1, d1, e1;
-    u32 wk_2_15[14];
-    u32 wbase_16_40[25];
+    u32 r1_base, r2_base, c3, d3, r3_ek, r4_ek, r5_ek;
+    u32 wk_6_15[10];
+    u32 wbase_16_79[64];
 };
 
 struct ExtraChunkArgs {
@@ -1889,9 +1887,9 @@ const u32 SHA1_IV3 = 0x10325476u;
 const u32 SHA1_IV4 = 0xC3D2E1F0u;
 
 struct Chunk0Args {
-    u32 a1, b1, c1, d1, e1;
-    u32 wk_2_15[14];
-    u32 wbase_16_40[25];
+    u32 r1_base, r2_base, c3, d3, r3_ek, r4_ek, r5_ek;
+    u32 wk_6_15[10];
+    u32 wbase_16_79[64];
 };
 
 struct ExtraChunkArgs {
@@ -2016,9 +2014,9 @@ struct MatchBuffer {
 };
 
 struct Chunk0Args {
-    u32 a1, b1, c1, d1, e1;
-    u32 wk_2_15[14];
-    u32 wbase_16_40[25];
+    u32 r1_base, r2_base, c3, d3, r3_ek, r4_ek, r5_ek;
+    u32 wk_6_15[10];
+    u32 wbase_16_79[64];
 };
 
 struct ExtraChunkArgs {
@@ -2107,8 +2105,8 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
     // Field accessors: each dialect reaches the job / extra-chunk / output structs through its
     // own prefix (CUDA/MSL/GLSL "job."), so the body below is emitted once.
     auto c0f = [&](const std::string &field) { return d.job("c0." + field); };
-    auto wbase = [&](int idx) { return d.job("c0.wbase_16_40[" + std::to_string(idx) + "]"); };
-    auto wk2_15 = [&](const char *i) { return d.job("c0.wk_2_15[") + i + "]"; };
+    auto wbase = [&](int idx) { return d.job("c0.wbase_16_79[" + std::to_string(idx) + "]"); };
+    auto wk6_15 = [&](const char *i) { return d.job("c0.wk_6_15[") + i + "]"; };
     const std::string extra_wk = d.job("extra[ch].wk[i]");
     const std::string last_wk_prefix =
         d.inline_last_extra ? d.job("extra[" + std::to_string(n_extra - 1) + "].wk[")
@@ -2118,24 +2116,14 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         return d.vulkan ? std::string("record_match(") + off + ")"
                         : std::string("record_match(out, ") + off + ")";
     };
-    // Explicit round emission for Vulkan. shaderc/glslang ignores `#pragma unroll` here, so
-    // keeping the dynamic `i` loop leaves wA[(i)&15] in thread-local memory (~5x slower on
-    // MoltenVK). Emit constant indices instead; the other dialects keep their pragma loop.
-    auto emit_vulkan_expand_rounds = [&](int start, int end, const char *macro, const char *k,
-                                         int indent, bool last) {
+    // Explicit round emission for Vulkan final extra chunk (shaderc/glslang ignore `#pragma unroll`).
+    auto emit_vulkan_last_rounds = [&](int start, int end, const char *macro, int indent) {
         if (!vulkan)
             return false;
         const std::string pad(static_cast<size_t>(indent), ' ');
         for (int i = start; i < end; ++i) {
-            std::string wa, wb;
-            if (last) {
-                wa = wb = last_wk_prefix + std::to_string(i) + "]";
-            } else {
-                wa = "EXPAND_W(wA, " + std::to_string(i) + ")";
-                wb = "EXPAND_W(wB, " + std::to_string(i) + ")";
-            }
-            ss << pad << macro << "(" << wa << " + " << k << ", " << wb << " + " << k
-               << ");\n";
+            const std::string wi = last_wk_prefix + std::to_string(i) + "]";
+            ss << pad << macro << "(" << wi << ", " << wi << ");\n";
         }
         return true;
     };
@@ -2144,7 +2132,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
             return false;
         const std::string pad(static_cast<size_t>(indent), ' ');
         for (int i = start; i < end; ++i) {
-            const std::string wk = wk2_15(std::to_string(i).c_str());
+            const std::string wk = wk6_15(std::to_string(i).c_str());
             ss << pad << "RND0_2(" << wk << ", " << wk << ");\n";
         }
         return true;
@@ -2233,108 +2221,122 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
            << "        const u32 tB = hasB ? (base_time - offB) : tA;\n";
     }
 
-    ss << "\n        // --- Chunk 0 (GF(2) linear schedule + precomputed Round 0) ---\n"
-       << "        u32 aA = " << c0f("a1") << ", bA = " << c0f("b1") << ", cA = " << c0f("c1")
-       << ", dA = " << c0f("d1") << ", eA = " << c0f("e1") << ";\n"
-       << "        u32 aB = aA,        bB = bA,        cB = cA,        dB = dA,        eB = eA;\n"
-       << R"K(
-        const u32 r1A = rotl32(tA, 1), r1B = rotl32(tB, 1);
-        const u32 r2A = rotl32(tA, 2), r2B = rotl32(tB, 2);
-        const u32 r3A = rotl32(tA, 3), r3B = rotl32(tB, 3);
-        const u32 r4A = rotl32(tA, 4), r4B = rotl32(tB, 4);
-        const u32 r5A = rotl32(tA, 5), r5B = rotl32(tB, 5);
-        const u32 r6A = rotl32(tA, 6), r6B = rotl32(tB, 6);
-        const u32 r7A = rotl32(tA, 7), r7B = rotl32(tB, 7);
-        const u32 r8A = rotl32(tA, 8), r8B = rotl32(tB, 8);
-
-        // Round 1
-        RND0_2(tA + SHA1_K0, tB + SHA1_K0);
-        // Rounds 2..15 (shared pre-added constants)
-)K";
-    if (!emit_vulkan_wk_rounds(0, 14, 8)) {
+    ss << "\n        // --- Chunk 0 (Rounds 0..5 constant-folded + full 80-round GF(2) linear schedule) ---\n"
+       << "        const u32 a2A = " << c0f("r1_base") << " + tA, a2B = " << c0f("r1_base") << " + tB;\n"
+       << "        const u32 a3A = rotl32(a2A, 5u) + " << c0f("r2_base") << ";\n"
+       << "        const u32 a3B = rotl32(a2B, 5u) + " << c0f("r2_base") << ";\n"
+       << "        const u32 a4A = rotl32(a3A, 5u) + lop3_ch(a2A, " << c0f("c3") << ", " << c0f("d3") << ") + " << c0f("r3_ek") << ";\n"
+       << "        const u32 a4B = rotl32(a3B, 5u) + lop3_ch(a2B, " << c0f("c3") << ", " << c0f("d3") << ") + " << c0f("r3_ek") << ";\n"
+       << "        const u32 c4A = rotl32(a2A, 30u), c4B = rotl32(a2B, 30u);\n"
+       << "        const u32 a5A = rotl32(a4A, 5u) + lop3_ch(a3A, c4A, " << c0f("c3") << ") + " << c0f("r4_ek") << ";\n"
+       << "        const u32 a5B = rotl32(a4B, 5u) + lop3_ch(a3B, c4B, " << c0f("c3") << ") + " << c0f("r4_ek") << ";\n"
+       << "        const u32 c5A = rotl32(a3A, 30u), c5B = rotl32(a3B, 30u);\n"
+       << "        u32 aA = rotl32(a5A, 5u) + lop3_ch(a4A, c5A, c4A) + " << c0f("r5_ek") << ";\n"
+       << "        u32 aB = rotl32(a5B, 5u) + lop3_ch(a4B, c5B, c4B) + " << c0f("r5_ek") << ";\n"
+       << "        u32 bA = a5A, cA = rotl32(a4A, 30u), dA = c5A, eA = c4A;\n"
+       << "        u32 bB = a5B, cB = rotl32(a4B, 30u), dB = c5B, eB = c4B;\n"
+       << "\n        // Rounds 6..15 (shared pre-added constants)\n";
+    if (!emit_vulkan_wk_rounds(0, 10, 8)) {
         ss << "        #pragma unroll\n"
-           << "        for (int i = 0; i < 14; i++) {\n"
-           << "            u32 wk = " << wk2_15("i") << ";\n"
+           << "        for (int i = 0; i < 10; i++) {\n"
+           << "            u32 wk = " << wk6_15("i") << ";\n"
            << "            RND0_2(wk, wk);\n"
            << "        }\n";
     }
-    ss << R"K(
-        // Rounds 16..24 (GF(2) sparse delta)
-)K";
+    ss << "\n        // Rounds 16..59 (full GF(2) schedule; zero rolling-window registers)\n";
     ss << "        RND0_2(" << wbase(0) << ", " << wbase(0) << ");\n"
-       << "        RND0_2((" << wbase(1) << " ^ r1A) + SHA1_K0, (" << wbase(1)
-       << " ^ r1B) + SHA1_K0);\n"
+       << "        RND0_2((" << wbase(1) << " ^ rotl32(tA, 1u)) + SHA1_K0, (" << wbase(1) << " ^ rotl32(tB, 1u)) + SHA1_K0);\n"
        << "        RND0_2(" << wbase(2) << ", " << wbase(2) << ");\n"
        << "        RND0_2(" << wbase(3) << ", " << wbase(3) << ");\n"
-       << "        RND1_2((" << wbase(4) << " ^ r2A) + SHA1_K1, (" << wbase(4)
-       << " ^ r2B) + SHA1_K1);\n"
+       << "        const u32 r2A = rotl32(tA, 2u), r2B = rotl32(tB, 2u);\n"
+       << "        RND1_2((" << wbase(4) << " ^ r2A) + SHA1_K1, (" << wbase(4) << " ^ r2B) + SHA1_K1);\n"
        << "        RND1_2(" << wbase(5) << ", " << wbase(5) << ");\n"
        << "        RND1_2(" << wbase(6) << ", " << wbase(6) << ");\n"
-       << "        RND1_2((" << wbase(7) << " ^ r3A) + SHA1_K1, (" << wbase(7)
-       << " ^ r3B) + SHA1_K1);\n"
-       << "        RND1_2(" << wbase(8) << ", " << wbase(8) << ");\n";
+       << "        const u32 r3A = rotl32(tA, 3u), r3B = rotl32(tB, 3u);\n"
+       << "        RND1_2((" << wbase(7) << " ^ r3A) + SHA1_K1, (" << wbase(7) << " ^ r3B) + SHA1_K1);\n"
+       << "        RND1_2(" << wbase(8) << ", " << wbase(8) << ");\n"
+       << "        RND1_2((" << wbase(9) << " ^ r2A) + SHA1_K1, (" << wbase(9) << " ^ r2B) + SHA1_K1);\n"
+       << "        const u32 r4A = rotl32(tA, 4u), r4B = rotl32(tB, 4u);\n"
+       << "        RND1_2((" << wbase(10) << " ^ r4A) + SHA1_K1, (" << wbase(10) << " ^ r4B) + SHA1_K1);\n"
+       << "        RND1_2(" << wbase(11) << ", " << wbase(11) << ");\n"
+       << "        RND1_2(" << wbase(12) << ", " << wbase(12) << ");\n"
+       << "        RND1_2((" << wbase(13) << " ^ rotl32(tA, 5u)) + SHA1_K1, (" << wbase(13) << " ^ rotl32(tB, 5u)) + SHA1_K1);\n"
+       << "        RND1_2(" << wbase(14) << ", " << wbase(14) << ");\n"
+       << "        RND1_2(lop3_xor3(" << wbase(15) << ", r2A, r4A) + SHA1_K1, lop3_xor3(" << wbase(15) << ", r2B, r4B) + SHA1_K1);\n"
+       << "        const u32 r6A = rotl32(tA, 6u), r6B = rotl32(tB, 6u);\n"
+       << "        RND1_2((" << wbase(16) << " ^ r6A) + SHA1_K1, (" << wbase(16) << " ^ r6B) + SHA1_K1);\n"
+       << "        RND1_2(lop3_xor3(" << wbase(17) << ", r2A, r3A) + SHA1_K1, lop3_xor3(" << wbase(17) << ", r2B, r3B) + SHA1_K1);\n"
+       << "        RND1_2(" << wbase(18) << ", " << wbase(18) << ");\n"
+       << "        const u32 r7A = rotl32(tA, 7u), r7B = rotl32(tB, 7u);\n"
+       << "        RND1_2((" << wbase(19) << " ^ r7A) + SHA1_K1, (" << wbase(19) << " ^ r7B) + SHA1_K1);\n"
+       << "        RND1_2((" << wbase(20) << " ^ r4A) + SHA1_K1, (" << wbase(20) << " ^ r4B) + SHA1_K1);\n"
+       << "        const u32 p4_6A = r4A ^ r6A, p4_6B = r4B ^ r6B;\n"
+       << "        RND1_2((" << wbase(21) << " ^ p4_6A) + SHA1_K1, (" << wbase(21) << " ^ p4_6B) + SHA1_K1);\n"
+       << "        const u32 r8A = rotl32(tA, 8u), r8B = rotl32(tB, 8u);\n"
+       << "        RND1_2((" << wbase(22) << " ^ r8A) + SHA1_K1, (" << wbase(22) << " ^ r8B) + SHA1_K1);\n"
+       << "        RND1_2((" << wbase(23) << " ^ r4A) + SHA1_K1, (" << wbase(23) << " ^ r4B) + SHA1_K1);\n"
+       << "        RND2_2(" << wbase(24) << ", " << wbase(24) << ");\n"
+       << "        RND2_2(lop3_xor3(" << wbase(25) << ", r4A, rotl32(tA, 9u)) + SHA1_K2, lop3_xor3(" << wbase(25) << ", r4B, rotl32(tB, 9u)) + SHA1_K2);\n"
+       << "        RND2_2(" << wbase(26) << ", " << wbase(26) << ");\n"
+       << "        RND2_2(lop3_xor3(" << wbase(27) << ", r6A, r8A) + SHA1_K2, lop3_xor3(" << wbase(27) << ", r6B, r8B) + SHA1_K2);\n"
+       << "        const u32 r10A = rotl32(tA, 10u), r10B = rotl32(tB, 10u);\n"
+       << "        RND2_2((" << wbase(28) << " ^ r10A) + SHA1_K2, (" << wbase(28) << " ^ r10B) + SHA1_K2);\n"
+       << "        RND2_2((" << wbase(29) << " ^ lop3_xor3(r3A, r6A, r7A)) + SHA1_K2, (" << wbase(29) << " ^ lop3_xor3(r3B, r6B, r7B)) + SHA1_K2);\n"
+       << "        RND2_2(" << wbase(30) << ", " << wbase(30) << ");\n"
+       << "        const u32 r11A = rotl32(tA, 11u), r11B = rotl32(tB, 11u);\n"
+       << "        RND2_2(lop3_xor3(" << wbase(31) << ", r4A, r11A) + SHA1_K2, lop3_xor3(" << wbase(31) << ", r4B, r11B) + SHA1_K2);\n"
+       << "        const u32 p4_8A = r4A ^ r8A, p4_8B = r4B ^ r8B;\n"
+       << "        RND2_2((" << wbase(32) << " ^ p4_8A) + SHA1_K2, (" << wbase(32) << " ^ p4_8B) + SHA1_K2);\n"
+       << "        RND2_2(lop3_xor3(" << wbase(33) << ", p4_8A, lop3_xor3(r3A, rotl32(tA, 5u), r10A)) + SHA1_K2, lop3_xor3(" << wbase(33) << ", p4_8B, lop3_xor3(r3B, rotl32(tB, 5u), r10B)) + SHA1_K2);\n"
+       << "        const u32 r12A = rotl32(tA, 12u), r12B = rotl32(tB, 12u);\n"
+       << "        RND2_2((" << wbase(34) << " ^ r12A) + SHA1_K2, (" << wbase(34) << " ^ r12B) + SHA1_K2);\n"
+       << "        RND2_2((" << wbase(35) << " ^ r8A) + SHA1_K2, (" << wbase(35) << " ^ r8B) + SHA1_K2);\n"
+       << "        RND2_2((" << wbase(36) << " ^ p4_6A) + SHA1_K2, (" << wbase(36) << " ^ p4_6B) + SHA1_K2);\n"
+       << "        RND2_2(lop3_xor3(" << wbase(37) << ", p4_8A, rotl32(tA, 13u)) + SHA1_K2, lop3_xor3(" << wbase(37) << ", p4_8B, rotl32(tB, 13u)) + SHA1_K2);\n"
+       << "        RND2_2(" << wbase(38) << ", " << wbase(38) << ");\n"
+       << "        RND2_2((" << wbase(39) << " ^ lop3_xor3(r7A, r10A, r12A)) + SHA1_K2, (" << wbase(39) << " ^ lop3_xor3(r7B, r10B, r12B)) + SHA1_K2);\n"
+       << "        const u32 r14A = rotl32(tA, 14u), r14B = rotl32(tB, 14u);\n"
+       << "        RND2_2((" << wbase(40) << " ^ r14A) + SHA1_K2, (" << wbase(40) << " ^ r14B) + SHA1_K2);\n"
+       << "        RND2_2(lop3_xor3(" << wbase(41) << ", p4_6A, lop3_xor3(r7A, r10A, r11A)) + SHA1_K2, lop3_xor3(" << wbase(41) << ", p4_6B, lop3_xor3(r7B, r10B, r11B)) + SHA1_K2);\n"
+       << "        RND2_2((" << wbase(42) << " ^ r8A) + SHA1_K2, (" << wbase(42) << " ^ r8B) + SHA1_K2);\n"
+       << "        RND2_2(lop3_xor3(" << wbase(43) << ", p4_8A, rotl32(tA, 15u)) + SHA1_K2, lop3_xor3(" << wbase(43) << ", p4_8B, rotl32(tB, 15u)) + SHA1_K2);\n";
 
-    // Rounds 25..40: GF(2) direct schedule + seed 16-word rolling window. The emission order is
-    // the round order (25..40), which the RND macros depend on.
-    ss << "\n        // Rounds 25..40: GF(2) direct schedule + seed 16-word rolling window\n"
-       << "        u32 wA[16], wB[16];\n";
-    ss << "        wA[9]  = " << wbase(9) << "  ^ r2A; wB[9]  = " << wbase(9)
-       << "  ^ r2B; RND1_2(wA[9]  + SHA1_K1, wB[9]  + SHA1_K1);\n";
-    ss << "        wA[10] = " << wbase(10) << " ^ r4A; wB[10] = " << wbase(10)
-       << " ^ r4B; RND1_2(wA[10] + SHA1_K1, wB[10] + SHA1_K1);\n";
-    ss << "        wA[11] = " << wbase(11) << ";       wB[11] = " << wbase(11)
-       << ";       RND1_2(wA[11] + SHA1_K1, wB[11] + SHA1_K1);\n";
-    ss << "        wA[12] = " << wbase(12) << ";       wB[12] = " << wbase(12)
-       << ";       RND1_2(wA[12] + SHA1_K1, wB[12] + SHA1_K1);\n";
-    ss << "        wA[13] = " << wbase(13) << " ^ r5A; wB[13] = " << wbase(13)
-       << " ^ r5B; RND1_2(wA[13] + SHA1_K1, wB[13] + SHA1_K1);\n";
-    ss << "        wA[14] = " << wbase(14) << ";       wB[14] = " << wbase(14)
-       << ";       RND1_2(wA[14] + SHA1_K1, wB[14] + SHA1_K1);\n";
-    ss << "        wA[15] = lop3_xor3(" << wbase(15) << ", r2A, r4A);\n"
-       << "        wB[15] = lop3_xor3(" << wbase(15) << ", r2B, r4B); RND1_2(wA[15] + SHA1_K1, "
-          "wB[15] + SHA1_K1);\n";
-    ss << "        wA[0]  = " << wbase(16) << " ^ r6A; wB[0]  = " << wbase(16)
-       << " ^ r6B; RND1_2(wA[0]  + SHA1_K1, wB[0]  + SHA1_K1);\n";
-    ss << "        wA[1]  = lop3_xor3(" << wbase(17) << ", r2A, r3A);\n"
-       << "        wB[1]  = lop3_xor3(" << wbase(17) << ", r2B, r3B); RND1_2(wA[1]  + SHA1_K1, "
-          "wB[1]  + SHA1_K1);\n";
-    ss << "        wA[2]  = " << wbase(18) << ";       wB[2]  = " << wbase(18)
-       << ";       RND1_2(wA[2]  + SHA1_K1, wB[2]  + SHA1_K1);\n";
-    ss << "        wA[3]  = " << wbase(19) << " ^ r7A; wB[3]  = " << wbase(19)
-       << " ^ r7B; RND1_2(wA[3]  + SHA1_K1, wB[3]  + SHA1_K1);\n";
-    ss << "        wA[4]  = " << wbase(20) << " ^ r4A; wB[4]  = " << wbase(20)
-       << " ^ r4B; RND1_2(wA[4]  + SHA1_K1, wB[4]  + SHA1_K1);\n";
-    ss << "        wA[5]  = lop3_xor3(" << wbase(21) << ", r4A, r6A);\n"
-       << "        wB[5]  = lop3_xor3(" << wbase(21) << ", r4B, r6B); RND1_2(wA[5]  + SHA1_K1, "
-          "wB[5]  + SHA1_K1);\n";
-    ss << "        wA[6]  = " << wbase(22) << " ^ r8A; wB[6]  = " << wbase(22)
-       << " ^ r8B; RND1_2(wA[6]  + SHA1_K1, wB[6]  + SHA1_K1);\n";
-    ss << "        wA[7]  = " << wbase(23) << " ^ r4A; wB[7]  = " << wbase(23)
-       << " ^ r4B; RND1_2(wA[7]  + SHA1_K1, wB[7]  + SHA1_K1);\n";
-    ss << "        wA[8]  = " << wbase(24) << ";       wB[8]  = " << wbase(24)
-       << ";       RND2_2(wA[8]  + SHA1_K2, wB[8]  + SHA1_K2);\n";
-    ss << "\n        // Rounds 41..59\n";
-    if (!emit_vulkan_expand_rounds(41, 60, "RND2_2", "SHA1_K2", 8, false)) {
-        ss << "        #pragma unroll\n"
-           << "        for (int i = 41; i < 60; i++) {\n"
-           << "            u32 wiA = EXPAND_W(wA, i);\n"
-           << "            u32 wiB = EXPAND_W(wB, i);\n"
-           << "            RND2_2(wiA + SHA1_K2, wiB + SHA1_K2);\n"
-           << "        }\n";
-    }
+    auto emit_chunk0_r60_75 = [&]() {
+        ss << "\n        // Rounds 60..75 (GF(2) direct schedule)\n"
+           << "        const u32 p8_12A = r8A ^ r12A, p8_12B = r8B ^ r12B;\n"
+           << "        RND1_2((" << wbase(44) << " ^ p8_12A) + SHA1_K3, (" << wbase(44) << " ^ p8_12B) + SHA1_K3);\n"
+           << "        RND1_2(lop3_xor3(" << wbase(45) << ", p8_12A, lop3_xor3(r4A, r7A, r14A)) + SHA1_K3, lop3_xor3(" << wbase(45) << ", p8_12B, lop3_xor3(r4B, r7B, r14B)) + SHA1_K3);\n"
+           << "        const u32 r16A = rotl32(tA, 16u), r16B = rotl32(tB, 16u);\n"
+           << "        RND1_2((" << wbase(46) << " ^ r16A) + SHA1_K3, (" << wbase(46) << " ^ r16B) + SHA1_K3);\n"
+           << "        const u32 p46812A = p4_6A ^ p8_12A, p46812B = p4_6B ^ p8_12B;\n"
+           << "        RND1_2((" << wbase(47) << " ^ p46812A) + SHA1_K3, (" << wbase(47) << " ^ p46812B) + SHA1_K3);\n"
+           << "        RND1_2((" << wbase(48) << " ^ r8A) + SHA1_K3, (" << wbase(48) << " ^ r8B) + SHA1_K3);\n"
+           << "        RND1_2(lop3_xor3(" << wbase(49) << ", p46812A, r7A ^ rotl32(tA, 17u)) + SHA1_K3, lop3_xor3(" << wbase(49) << ", p46812B, r7B ^ rotl32(tB, 17u)) + SHA1_K3);\n"
+           << "        RND1_2(" << wbase(50) << ", " << wbase(50) << ");\n"
+           << "        RND1_2(lop3_xor3(" << wbase(51) << ", r14A, r16A) + SHA1_K3, lop3_xor3(" << wbase(51) << ", r14B, r16B) + SHA1_K3);\n"
+           << "        const u32 r18A = rotl32(tA, 18u), r18B = rotl32(tB, 18u);\n"
+           << "        RND1_2(lop3_xor3(" << wbase(52) << ", r8A, r18A) + SHA1_K3, lop3_xor3(" << wbase(52) << ", r8B, r18B) + SHA1_K3);\n"
+           << "        RND1_2((" << wbase(53) << " ^ lop3_xor3(r11A, r14A, rotl32(tA, 15u))) + SHA1_K3, (" << wbase(53) << " ^ lop3_xor3(r11B, r14B, rotl32(tB, 15u))) + SHA1_K3);\n"
+           << "        RND1_2(" << wbase(54) << ", " << wbase(54) << ");\n"
+           << "        RND1_2(lop3_xor3(" << wbase(55) << ", r12A, rotl32(tA, 19u)) + SHA1_K3, lop3_xor3(" << wbase(55) << ", r12B, rotl32(tB, 19u)) + SHA1_K3);\n"
+           << "        const u32 p12_16A = r12A ^ r16A, p12_16B = r12B ^ r16B;\n"
+           << "        RND1_2((" << wbase(56) << " ^ p12_16A) + SHA1_K3, (" << wbase(56) << " ^ p12_16B) + SHA1_K3);\n"
+           << "        RND1_2((lop3_xor3(" << wbase(57) << ", p12_16A, r18A) ^ lop3_xor3(rotl32(tA, 5u), r11A, rotl32(tA, 13u))) + SHA1_K3, (lop3_xor3(" << wbase(57) << ", p12_16B, r18B) ^ lop3_xor3(rotl32(tB, 5u), r11B, rotl32(tB, 13u))) + SHA1_K3);\n"
+           << "        const u32 r20A = rotl32(tA, 20u), r20B = rotl32(tB, 20u);\n"
+           << "        RND1_2((" << wbase(58) << " ^ r20A) + SHA1_K3, (" << wbase(58) << " ^ r20B) + SHA1_K3);\n"
+           << "        RND1_2(lop3_xor3(" << wbase(59) << ", r8A, r16A) + SHA1_K3, lop3_xor3(" << wbase(59) << ", r8B, r16B) + SHA1_K3);\n";
+    };
+    auto emit_chunk0_r76_79 = [&]() {
+        ss << "        RND1_2((" << wbase(60) << " ^ lop3_xor3(r6A, r12A, r14A)) + SHA1_K3, (" << wbase(60) << " ^ lop3_xor3(r6B, r12B, r14B)) + SHA1_K3);\n"
+           << "        RND1_2(lop3_xor3(" << wbase(61) << ", p8_12A, lop3_xor3(r16A, r7A, rotl32(tA, 21u))) + SHA1_K3, lop3_xor3(" << wbase(61) << ", p8_12B, lop3_xor3(r16B, r7B, rotl32(tB, 21u))) + SHA1_K3);\n"
+           << "        RND1_2(" << wbase(62) << ", " << wbase(62) << ");\n"
+           << "        RND1_2((lop3_xor3(" << wbase(63) << ", r7A, r8A) ^ lop3_xor3(rotl32(tA, 15u), r18A, r20A)) + SHA1_K3, (lop3_xor3(" << wbase(63) << ", r7B, r8B) ^ lop3_xor3(rotl32(tB, 15u), r18B, r20B)) + SHA1_K3);\n";
+    };
 
     if (n_extra == 0) {
         // Single-chunk algorithm (Ed25519!): apply Round-75 Early-Exit directly inside Chunk 0!
+        emit_chunk0_r60_75();
         if (compiled.can_early_exit_r75 && d.ballot) {
-            ss << "        // Rounds 60..75 (after Round 75, e_80 = rotl32(a_76, 30) is already finalized!)\n";
-            if (!emit_vulkan_expand_rounds(60, 76, "RND1_2", "SHA1_K3", 8, false)) {
-                ss << "        #pragma unroll\n"
-                   << "        for (int i = 60; i < 76; i++) {\n"
-                   << "            u32 wiA = EXPAND_W(wA, i);\n"
-                   << "            u32 wiB = EXPAND_W(wB, i);\n"
-                   << "            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);\n"
-                   << "        }\n";
-            }
             ss << R"CUDA(
         // Round-75 Early-Exit: h4 is known 4 rounds early!
         const u32 h4A_early = rotl32(aA, 30) + SHA1_IV4;
@@ -2344,14 +2346,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 )CUDA";
             emit_early_exit_skip(8);
             ss << "        // Only lanes with an h4 candidate finish Rounds 76..79!\n";
-            if (!emit_vulkan_expand_rounds(76, 80, "RND1_2", "SHA1_K3", 8, false)) {
-                ss << "        #pragma unroll\n"
-                   << "        for (int i = 76; i < 80; i++) {\n"
-                   << "            u32 wiA = EXPAND_W(wA, i);\n"
-                   << "            u32 wiB = EXPAND_W(wB, i);\n"
-                   << "            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);\n"
-                   << "        }\n";
-            }
+            emit_chunk0_r76_79();
             ss << "        if (passA && check_full(aA + SHA1_IV0, bA + SHA1_IV1, cA + SHA1_IV2, "
                   "dA + SHA1_IV3, h4A_early))\n            "
                << match_call("offA") << ";\n"
@@ -2359,15 +2354,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
                   "dB + SHA1_IV3, h4B_early))\n            "
                << match_call("offB") << ";\n";
         } else {
-            ss << "        // Rounds 60..79 (no early exit)\n";
-            if (!emit_vulkan_expand_rounds(60, 80, "RND1_2", "SHA1_K3", 8, false)) {
-                ss << "        #pragma unroll\n"
-                   << "        for (int i = 60; i < 80; i++) {\n"
-                   << "            u32 wiA = EXPAND_W(wA, i);\n"
-                   << "            u32 wiB = EXPAND_W(wB, i);\n"
-                   << "            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);\n"
-                   << "        }\n";
-            }
+            emit_chunk0_r76_79();
             ss << "        if (hasA && check_full(aA + SHA1_IV0, bA + SHA1_IV1, cA + SHA1_IV2, "
                   "dA + SHA1_IV3, eA + SHA1_IV4))\n            "
                << match_call("offA") << ";\n"
@@ -2377,15 +2364,8 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         }
     } else {
         // Multi-chunk algorithm (Cv25519, NISTP256/384/521, RSA2048/3072/4096)
-        ss << "\n        // Rounds 60..79 of Chunk 0\n";
-        if (!emit_vulkan_expand_rounds(60, 80, "RND1_2", "SHA1_K3", 8, false)) {
-            ss << "        #pragma unroll\n"
-               << "        for (int i = 60; i < 80; i++) {\n"
-               << "            u32 wiA = EXPAND_W(wA, i);\n"
-               << "            u32 wiB = EXPAND_W(wB, i);\n"
-               << "            RND1_2(wiA + SHA1_K3, wiB + SHA1_K3);\n"
-               << "        }\n";
-        }
+        emit_chunk0_r60_75();
+        emit_chunk0_r76_79();
         ss << R"CUDA(
         u32 h0A = aA + SHA1_IV0, h1A = bA + SHA1_IV1, h2A = cA + SHA1_IV2, h3A = dA + SHA1_IV3, h4A = eA + SHA1_IV4;
         u32 h0B = aB + SHA1_IV0, h1B = bB + SHA1_IV1, h2B = cB + SHA1_IV2, h3B = dB + SHA1_IV3, h4B = eB + SHA1_IV4;
@@ -2441,24 +2421,24 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
             aA = h0A; bA = h1A; cA = h2A; dA = h3A; eA = h4A;
             aB = h0B; bB = h1B; cB = h2B; dB = h3B; eB = h4B;
 )CUDA";
-        if (!emit_vulkan_expand_rounds(0, 20, "RND0_2", "0", 12, true)) {
+        if (!emit_vulkan_last_rounds(0, 20, "RND0_2", 12)) {
             ss << "            #pragma unroll\n"
                << "            for (int i = 0; i < 20; i++) { u32 wk = " << last_wk("i")
                << "; RND0_2(wk, wk); }\n";
         }
-        if (!emit_vulkan_expand_rounds(20, 40, "RND1_2", "0", 12, true)) {
+        if (!emit_vulkan_last_rounds(20, 40, "RND1_2", 12)) {
             ss << "            #pragma unroll\n"
                << "            for (int i = 20; i < 40; i++) { u32 wk = " << last_wk("i")
                << "; RND1_2(wk, wk); }\n";
         }
-        if (!emit_vulkan_expand_rounds(40, 60, "RND2_2", "0", 12, true)) {
+        if (!emit_vulkan_last_rounds(40, 60, "RND2_2", 12)) {
             ss << "            #pragma unroll\n"
                << "            for (int i = 40; i < 60; i++) { u32 wk = " << last_wk("i")
                << "; RND2_2(wk, wk); }\n";
         }
         if (compiled.can_early_exit_r75 && d.ballot) {
             ss << "\n";
-            if (!emit_vulkan_expand_rounds(60, 76, "RND1_2", "0", 12, true)) {
+            if (!emit_vulkan_last_rounds(60, 76, "RND1_2", 12)) {
                 ss << "            #pragma unroll\n"
                    << "            for (int i = 60; i < 76; i++) { u32 wk = " << last_wk("i")
                    << "; RND1_2(wk, wk); }\n";
@@ -2472,7 +2452,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
             emit_early_exit_skip(12);
             ss << R"CUDA(
 )CUDA";
-            if (!emit_vulkan_expand_rounds(76, 80, "RND1_2", "0", 12, true)) {
+            if (!emit_vulkan_last_rounds(76, 80, "RND1_2", 12)) {
                 ss << "            #pragma unroll\n"
                    << "            for (int i = 76; i < 80; i++) { u32 wk = " << last_wk("i")
                    << "; RND1_2(wk, wk); }\n";
@@ -2485,7 +2465,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
                << match_call("offB") << ";\n";
         } else {
             ss << "\n";
-            if (!emit_vulkan_expand_rounds(60, 80, "RND1_2", "0", 12, true)) {
+            if (!emit_vulkan_last_rounds(60, 80, "RND1_2", 12)) {
                 ss << "            #pragma unroll\n"
                    << "            for (int i = 60; i < 80; i++) { u32 wk = " << last_wk("i")
                    << "; RND1_2(wk, wk); }\n";

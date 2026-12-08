@@ -12,17 +12,28 @@ static constexpr uint32_t MAX_SHA1_CHUNKS = 11;
 static constexpr uint32_t MAX_EXTRA_CHUNKS = MAX_SHA1_CHUNKS - 1;
 
 // CPU-precomputed data for Chunk 0 (where only W[1] = timestamp varies per thread).
-// Size: 44 * 4 = 176 bytes.
+// Size: 81 * 4 = 324 bytes.
 struct Sha1Chunk0Precomp {
-    // SHA-1 state after Round 0 (which depends only on constant W[0])
-    uint32_t a1, b1, c1, d1, e1;
-    // W[2..15] + K0 (0x5A827999) pre-added
-    uint32_t wk_2_15[14];
-    // For i = 16..40 (indexed by i - 16):
-    //   - i in {16, 18, 19, 21, 22, 24}: Wbase[i] + K[i] (pre-added; never needed for rolling window)
-    //   - i in {17, 20, 23}: raw Wbase[i] (computed with W[1] = 0)
-    //   - i in 25..40: raw Wbase[i] (used both in rounds 25..40 and to seed rolling window w[0..15])
-    uint32_t wbase_16_40[25];
+    // Rounds 0..5 constant-folded precomputation (W[0], W[2..5] are constant across all timestamps):
+    //   Round 1: a2 = r1_base + t
+    //   Round 2: a3 = rotl32(a2, 5) + r2_base
+    //   Round 3: a4 = rotl32(a3, 5) + Ch(a2, c3, d3) + r3_ek;  c4 = rotl32(a2, 30)
+    //   Round 4: a5 = rotl32(a4, 5) + Ch(a3, c4, c3) + r4_ek;  c5 = rotl32(a3, 30)
+    //   Round 5: a6 = rotl32(a5, 5) + Ch(a4, c5, c4) + r5_ek;  c6 = rotl32(a4, 30)
+    uint32_t r1_base;
+    uint32_t r2_base;
+    uint32_t c3;
+    uint32_t d3;
+    uint32_t r3_ek;
+    uint32_t r4_ek;
+    uint32_t r5_ek;
+    // W[6..15] + K0 (0x5A827999) pre-added
+    uint32_t wk_6_15[10];
+    // For i = 16..79 (indexed by i - 16):
+    //   - i in {16,18,19,21,22,24,27,28,30,34,40,42,46,54,66,70,78} (zero dependence on W[1]):
+    //     Wbase[i] + K[i] pre-added
+    //   - all other i in 16..79: raw Wbase[i] (computed with W[1] = 0)
+    uint32_t wbase_16_79[64];
 };
 
 // CPU-precomputed W[i] + K[i] for a constant extra chunk (Chunk 1..N-1).
