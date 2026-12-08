@@ -28,6 +28,17 @@ static u32 cuda_grid_multiplier() {
     return static_cast<u32>(value);
 }
 
+static std::string cuda_maxrregcount_flag() {
+    const char *raw = std::getenv("GPG_CUDA_MAXRREGCOUNT");
+    if (raw == nullptr || *raw == '\0')
+        return {};
+    char *end = nullptr;
+    const unsigned long value = std::strtoul(raw, &end, 10);
+    if (end == raw || *end != '\0' || value < 16UL || value > 255UL)
+        throw std::runtime_error("GPG_CUDA_MAXRREGCOUNT must be an integer in [16, 255]");
+    return "--maxrregcount=" + std::to_string(value);
+}
+
 const char *cuGetErrorName_wrapper(CUresult err) {
     const char *msg = nullptr;
     if (cuGetErrorName(err, &msg) != CUDA_SUCCESS || msg == nullptr)
@@ -204,8 +215,12 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
         ProgGuard pg;
         NVRTC_CALL(nvrtcCreateProgram, &pg.prog, cuda_src.c_str(), kernel_name, 0, nullptr, nullptr);
 
-        const char *opts[] = {cand.flag.c_str(), std_flag};
-        nvrtcResult res = nvrtcCompileProgram(pg.prog, 2, opts);
+        const std::string maxrreg_flag = cuda_maxrregcount_flag();
+        const char *opts[3] = {cand.flag.c_str(), std_flag, nullptr};
+        int opt_count = 2;
+        if (!maxrreg_flag.empty())
+            opts[opt_count++] = maxrreg_flag.c_str();
+        nvrtcResult res = nvrtcCompileProgram(pg.prog, opt_count, opts);
         if (res != NVRTC_SUCCESS) {
             size_t log_size = 0;
             if (nvrtcGetProgramLogSize(pg.prog, &log_size) == NVRTC_SUCCESS && log_size > 1) {

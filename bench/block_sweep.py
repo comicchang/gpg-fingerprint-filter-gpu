@@ -20,7 +20,7 @@ import time
 SPEED_RE = re.compile(r"Speed:\s*([0-9.]+)\s*GH/s")
 
 
-def run_once(binary, algo, pattern, backend, block, seconds, base, window, grid_mult=None):
+def run_once(binary, algo, pattern, backend, block, seconds, base, window, grid_mult=None, maxrregcount=None):
     out_dir = tempfile.mkdtemp(prefix=f"gpg-sweep-{block}-")
     cmd = [
         binary, "-a", algo, "--backend", backend,
@@ -30,6 +30,8 @@ def run_once(binary, algo, pattern, backend, block, seconds, base, window, grid_
     env = os.environ.copy()
     if grid_mult is not None:
         env["GPG_CUDA_GRID_MULT"] = str(grid_mult)
+    if maxrregcount is not None:
+        env["GPG_CUDA_MAXRREGCOUNT"] = str(maxrregcount)
     start = time.monotonic()
     master, slave = pty.openpty()
     proc = subprocess.Popen(
@@ -85,6 +87,7 @@ def run_once(binary, algo, pattern, backend, block, seconds, base, window, grid_
         "timed_out": timed_out,
         "returncode": proc.returncode,
         "grid_mult": grid_mult,
+        "maxrregcount": maxrregcount,
         "cmd": " ".join(cmd),
     }
 
@@ -102,6 +105,8 @@ def main():
     parser.add_argument("--window", default="5y")
     parser.add_argument("--grid-mult", type=int, default=None,
                         help="CUDA blocks per SM (GPG_CUDA_GRID_MULT); omit for binary default")
+    parser.add_argument("--maxrregcount", type=int, default=None,
+                        help="CUDA register cap (GPG_CUDA_MAXRREGCOUNT); omit for compiler default")
     parser.add_argument("--out", default="/tmp/gpg-block-sweep.json")
     args = parser.parse_args()
 
@@ -116,6 +121,7 @@ def main():
             row = run_once(
                 binary, args.algo, args.pattern, args.backend,
                 block, args.seconds, args.base, args.window, args.grid_mult,
+                args.maxrregcount,
             )
             row["rep"] = rep
             results.append(row)
