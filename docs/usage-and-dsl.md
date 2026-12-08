@@ -26,7 +26,7 @@ Matched keys are verified on the CPU and written atomically (`O_EXCL` / `CREATE_
 | `-j, --gpg-thread <N>` | CPU worker threads generating candidate keypairs | `# of CPUs` |
 | `-w, --thread-per-block <N>` | GPU block / threadgroup size (multiple of 32 in `32..1024`) | `256` |
 
-> P-384 ECDH is `nistp384ecdh` (also `nistp384ecdh`). It is **not** accepted by
+> P-384 ECDH is `nistp384ecdh`. It is **not** accepted by
 > `--primary-key`: save the raw subkey and graft it with GnuPG's keygrip workflow
 > (`docs/gpg-import-guide.md` §2).
 
@@ -40,6 +40,15 @@ Matched keys are verified on the CPU and written atomically (`O_EXCL` / `CREATE_
 | `--dump-kernel` | Print the JIT-generated fused kernel source for the selected `--backend` and `-a` |
 
 > Value flags accept both `--flag value` and `--flag=value` syntax.
+
+### Environment Variables
+
+| Variable | Description | Default |
+|---|---|---|
+| `GPG_CUDA_GRID_MULT` | CUDA blocks per SM (`1..64`) | `16` |
+| `GPG_CUDA_MAXRREGCOUNT` | NVRTC `--maxrregcount` cap (`16..255`) | compiler default |
+| `GPG_VULKAN_SUBGROUP` | Set `1` to enable Vulkan `subgroupAll` Round-75 early exit | `0` |
+| `GPG_FILTER_BACKEND_DIR` | Extra directory searched first for backend plugins | unset |
 
 ---
 
@@ -71,22 +80,22 @@ Plain patterns match the **suffix** (end) of the fingerprint by default.
 
 ```bash
 # Inspect pattern difficulty before running
-./gpg-fingerprint-filter-gpu --dry-run -a ed25519 "deadbeef|x{10}|@asc(9)"
+./build/gpg-fingerprint-filter-gpu --dry-run -a ed25519 "deadbeef|x{10}|@asc(9)"
 
 # Generate 1 Ed25519 primary key ending in 8 identical hex digits
-./gpg-fingerprint-filter-gpu -a ed25519 "x{8}" ./out
+./build/gpg-fingerprint-filter-gpu -a ed25519 "x{8}" ./out
 
 # Enforce distinct variables (xxxxyyyy matches 11112222, rejects aaaaaaaa)
-./gpg-fingerprint-filter-gpu -a ed25519 --distinct-vars "xxxxyyyy" ./out
+./build/gpg-fingerprint-filter-gpu -a ed25519 --distinct-vars "xxxxyyyy" ./out
 
 # Multi-GPU batch search across all devices with a 2-year window
-./gpg-fingerprint-filter-gpu -d all -n 10 -a cv25519 -t 2y "deadbeef|x{10}" ./cv25519
+./build/gpg-fingerprint-filter-gpu -d all -n 10 -a cv25519 -t 2y "deadbeef|x{10}" ./cv25519
 
 # Persistent multi-pattern batch helper script
 ./scripts/batch_generate_keys.sh 0 50 ed25519 ./ed25519-pool
 
 # OpenPGP v6 primary + bound X25519 encryption subkey
-./gpg-fingerprint-filter-gpu -a ed25519-v6 "x{8}" ./v6-primary
-./gpg-fingerprint-filter-gpu -a x25519-v6 \
+./build/gpg-fingerprint-filter-gpu -a ed25519-v6 "x{8}" ./v6-primary
+./build/gpg-fingerprint-filter-gpu -a x25519-v6 \
   --primary-key ./v6-primary/<TS>-<64_HEX_FPR>.gpg -t 30d "deadbeef" ./v6-subkeys
 ```

@@ -21,6 +21,7 @@ __pycache__/
 /gpg-fingerprint-filter-gpu.exe
 /backends/
 /build/
+/build-cpu/
 cmake-build-*/
 tests/test_all
 tests/test_all.exe

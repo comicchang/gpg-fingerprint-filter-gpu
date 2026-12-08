@@ -51,3 +51,18 @@ The JSON contains:
 Each measured run is a fixed-duration process; the 64-bit pattern is not expected to match. A
 benchmark number is only meaningful with the machine, backend, window, and commit recorded
 alongside it.
+
+## Launch-Parameter Sweep (`block_sweep.py`)
+
+`bench/block_sweep.py` sweeps `-w` (block size), `GPG_CUDA_GRID_MULT` (blocks per SM), and
+`GPG_CUDA_MAXRREGCOUNT` against a dedicated GPU and records kernel-reported `GH/s` over a PTY:
+
+```bash
+python3 bench/block_sweep.py \
+  --binary ./build/gpg-fingerprint-filter-gpu \
+  --backend cuda \
+  --algo nistp384 \
+  --blocks 64,128,256,512 \
+  --grid-mults 8,16 \
+  --seconds 5
+```

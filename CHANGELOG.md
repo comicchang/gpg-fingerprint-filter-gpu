@@ -11,3 +11,9 @@
 - Consolidated user documentation to four guides: build, CLI/DSL, key import, and architecture.
 - Removed checked-in benchmark results and experimental notes. `bench/bench.py` remains the
   benchmark runner.
+- Extended Chunk 0 GF(2) linear schedule to all 80 SHA-1 rounds with Rounds 0–5 constant folding,
+  eliminating the 16-word rolling-window register array across CUDA, Metal, and Vulkan.
+- Added CUDA tuning controls (`GPG_CUDA_GRID_MULT`, `GPG_CUDA_MAXRREGCOUNT`), NVRTC register/occupancy
+  diagnostics, and `bench/block_sweep.py`.
+- Deduplicated shared core object compilation and fixed `GPG_STATIC_BACKENDS=ON` macro/include
+  wiring in CMake.

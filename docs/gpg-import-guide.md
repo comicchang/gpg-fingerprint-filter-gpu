@@ -29,7 +29,7 @@ gpg> save
 
 ## 2. Attaching OpenPGP v4 Encryption Subkeys (`cv25519`, `*ecdh`)
 
-Encryption-only curves (`cv25519`/`x25519`, `nistp*ecdh`, `brainpool*ecdh`) cannot self-sign a User ID. Attach them as an encryption subkey under an existing primary key. P-384 ECDH is `nistp384ecdh` (alias `nistp384ecdh`); `--primary-key` does **not** accept it, so use the keygrip graft below:
+Encryption-only curves (`cv25519`/`x25519`, `nistp*ecdh`, `brainpool*ecdh`) cannot self-sign a User ID. Attach them as an encryption subkey under an existing primary key. P-384 ECDH is `nistp384ecdh`; `--primary-key` does **not** accept it, so use the keygrip graft below:
 
 1. Ensure your **primary key's creation timestamp is `<=` the subkey's `<SUBKEY_TS>`**.
 2. Import the matched file to register its secret keygrip in `gpg-agent`:
@@ -68,11 +68,11 @@ Generate the v6 certificate with the same binding workflow:
 
 ```bash
 # 1) Generate v6 Ed25519 primary key
-./gpg-fingerprint-filter-gpu -a ed25519-v6 "x{8}" ./v6-primary
+./build/gpg-fingerprint-filter-gpu -a ed25519-v6 "x{8}" ./v6-primary
 
 # 2) Search v6 X25519 subkey and bind directly to the primary secret key
 #    Ensure the searched window (-b / -t) stays >= the primary key's creation timestamp!
-./gpg-fingerprint-filter-gpu -a x25519-v6 \
+./build/gpg-fingerprint-filter-gpu -a x25519-v6 \
   --primary-key ./v6-primary/<PRIMARY_TS>-<PRIMARY_64HEX>.gpg \
   "deadbeef" ./v6-subkeys
 
@@ -86,8 +86,8 @@ Generate the v6 certificate with the same binding workflow:
 GnuPG's `ed448` and `cv448` use 64-hex SHA-256 LibrePGP v5 packets. Pass `--primary-key` when searching `cv448` so each hit is emitted as an importable certificate with a valid subkey binding signature:
 
 ```bash
-./gpg-fingerprint-filter-gpu -a ed448 "x{8}" ./v5-primary
-./gpg-fingerprint-filter-gpu -a cv448 \
+./build/gpg-fingerprint-filter-gpu -a ed448 "x{8}" ./v5-primary
+./build/gpg-fingerprint-filter-gpu -a cv448 \
   --primary-key ./v5-primary/<PRIMARY_TS>-<PRIMARY_64HEX>.gpg \
   "deadbeef" ./v5-subkeys
 

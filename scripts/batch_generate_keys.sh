@@ -26,10 +26,22 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 export CUDA_DEVICE_ORDER="${CUDA_DEVICE_ORDER:-PCI_BUS_ID}"
 
+BIN="${GPG_FILTER_BIN:-}"
+if [ -z "$BIN" ]; then
+    if [ -x "$REPO_ROOT/build/gpg-fingerprint-filter-gpu" ]; then
+        BIN="$REPO_ROOT/build/gpg-fingerprint-filter-gpu"
+    elif [ -x "$REPO_ROOT/gpg-fingerprint-filter-gpu" ]; then
+        BIN="$REPO_ROOT/gpg-fingerprint-filter-gpu"
+    else
+        echo "Error: gpg-fingerprint-filter-gpu binary not found. Build it first with: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build" >&2
+        exit 1
+    fi
+fi
+
 mkdir -m 0700 -p -- "$OUTPUT_FOLDER"
 
 # Single persistent process using native -n <count> and -d <gpu> (no per-key CUDA/NVRTC restart!)
-exec "$REPO_ROOT/gpg-fingerprint-filter-gpu" \
+exec "$BIN" \
     -d "$GPU_SPEC" \
     -n "$KEY_COUNT" \
     -a "$ALGO" \

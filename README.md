@@ -25,7 +25,7 @@ fallback still works.
 
 ```bash
 ./build/gpg-fingerprint-filter-gpu -a nistp384 "deadbeef" ./out
-./build/gpg-fingerprint-filter-gpu -a nistp384 "^cafe.*beef$" ./out
+./build/gpg-fingerprint-filter-gpu -a nistp384 "^cafe*beef$" ./out
 ./build/gpg-fingerprint-filter-gpu -a nistp384 "x{8}" ./out
 ./build/gpg-fingerprint-filter-gpu -a nistp384 "[0-9]{8}" ./out
 ```

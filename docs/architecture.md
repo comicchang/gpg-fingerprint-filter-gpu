@@ -32,7 +32,7 @@ Legacy GPU vanity tools run a two-stage pipeline that writes every 20-byte SHA-1
 
 1. **Zero Intermediate VRAM**: Candidate digests live purely in registers; only matched timestamp offsets (`<= 64` per batch, `260 bytes` total) touch global memory via atomic append.
 2. **CPU-Side Schedule Precomputation**:
-   - **Chunk 0 (timestamp-bearing)**: Uses linearity over $\text{GF}(2)$ to split `W[0..79]` into a key-constant base vector plus a lightweight 32-bit timestamp delta mask (~58% fewer schedule instructions).
+   - **Chunk 0 (timestamp-bearing)**: Folds Rounds 0–5 constants on the CPU and uses linearity over $\text{GF}(2)$ across all 80 rounds (`Wbase[16..79]` + sparse timestamp rotations), eliminating the 16-word rolling window (`wA[16]/wB[16]`) to reduce instruction count and register pressure (53 regs, 0 local-memory bytes, 8 active blocks/SM on Tesla T4).
    - **Extra Chunks (`1..8` for ECDH / RSA)**: Precomputes `W[t] + K[t]` (`WK[0..79]`) on the CPU once per keypair so the GPU performs zero message expansion on chunks `1..8`.
 3. **2-Way ILP**: Each GPU thread evaluates two adjacent timestamps (`offA`, `offB`) simultaneously to hide integer ALU pipeline latency.
 4. **SWAR Nibble Matching**: Arbitrary DSL clauses (literals, character classes, backreferences, `@asc`/`@desc`, `@pal`) compile into branchless 32-bit bitwise masks (`0x0F0F0F0Fu`, `0x11111111u`).

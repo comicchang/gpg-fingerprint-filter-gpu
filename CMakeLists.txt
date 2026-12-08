@@ -90,17 +90,28 @@ set(GPG_INTERNAL_INCLUDES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core
     ${CMAKE_CURRENT_SOURCE_DIR}/src/backends)
 
-set(CORE_SOURCES
+set(GPG_SHARED_CORE_SOURCES
     src/core/fast_25519.cpp
     src/core/gpg_helper.cpp
     src/core/sha1_precomp.cpp
-    src/core/pattern_compiler.cpp
+    src/core/pattern_compiler.cpp)
+
+add_library(gpg_core_obj OBJECT ${GPG_SHARED_CORE_SOURCES})
+target_include_directories(gpg_core_obj PRIVATE ${GPG_INTERNAL_INCLUDES} ${GPG_GCRYPT_INCLUDE_DIRS})
+set_target_properties(gpg_core_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(gpg_core_obj PRIVATE -Wall -Wextra)
+endif()
+
+set(CORE_SOURCES
+    $<TARGET_OBJECTS:gpg_core_obj>
     src/backends/gpu_runner.cpp)
 
 set(PLUGIN_CORE_SOURCES ${CORE_SOURCES})
 
 set(HOST_SOURCES src/main.cpp src/backends/cpu_runner.cpp)
 set(HOST_DEFINES ENABLE_CPU=1)
+set(HOST_INCLUDE_DIRS)
 set(HOST_LIBS Threads::Threads ${GPG_GCRYPT_LIBRARIES} ${GPG_PLATFORM_LIBS} ${CMAKE_DL_LIBS})
 set(GPG_BACKEND_OUTPUT_DIR ${CMAKE_BINARY_DIR}/backends)
 
@@ -113,8 +124,10 @@ function(gpg_add_backend name source)
     cmake_parse_arguments(ARG "${options}" "${one_value_args}" "${multi_value_args}" ${ARGN})
 
     if(GPG_STATIC_BACKENDS)
+        string(TOUPPER "${name}" name_upper)
         set(HOST_SOURCES ${HOST_SOURCES} ${source} PARENT_SCOPE)
-        set(HOST_DEFINES ${HOST_DEFINES} ENABLE_${name}=1 PARENT_SCOPE)
+        set(HOST_DEFINES ${HOST_DEFINES} ENABLE_${name_upper}=1 ${ARG_DEFINES} PARENT_SCOPE)
+        set(HOST_INCLUDE_DIRS ${HOST_INCLUDE_DIRS} ${ARG_INCLUDE_DIRS} PARENT_SCOPE)
         set(HOST_LIBS ${HOST_LIBS} ${ARG_LIBS} PARENT_SCOPE)
         return()
     endif()
@@ -179,7 +192,7 @@ message(STATUS "[gpg-fingerprint-filter-gpu] Pick a vanity pattern your future s
 
 add_executable(gpg-fingerprint-filter-gpu ${CORE_SOURCES} ${HOST_SOURCES})
 target_compile_definitions(gpg-fingerprint-filter-gpu PRIVATE ${HOST_DEFINES})
-target_include_directories(gpg-fingerprint-filter-gpu PRIVATE ${GPG_INTERNAL_INCLUDES} ${GPG_GCRYPT_INCLUDE_DIRS})
+target_include_directories(gpg-fingerprint-filter-gpu PRIVATE ${GPG_INTERNAL_INCLUDES} ${GPG_GCRYPT_INCLUDE_DIRS} ${HOST_INCLUDE_DIRS})
 target_link_directories(gpg-fingerprint-filter-gpu PRIVATE ${GPG_GCRYPT_LIBRARY_DIRS})
 target_link_libraries(gpg-fingerprint-filter-gpu PRIVATE ${HOST_LIBS})
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")

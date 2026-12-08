@@ -276,7 +276,7 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
                          regs, local_bytes, occ_blocks, thread_per_block_,
                          static_cast<unsigned long long>(grid_blocks_));
         else
-            std::fprintf(stderr, "cuda: occupancy query failed\\n");
+            std::fprintf(stderr, "cuda: occupancy query failed\n");
         const std::string arch = cand.flag.substr(6); // strip "-arch="
         info_.detail = "CC " + std::to_string(cc_major_) + "." + std::to_string(cc_minor_) + ", " +
                        std::to_string(sm_count_) + " SMs, target " + arch;
