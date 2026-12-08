@@ -20,18 +20,21 @@ import time
 SPEED_RE = re.compile(r"Speed:\s*([0-9.]+)\s*GH/s")
 
 
-def run_once(binary, algo, pattern, backend, block, seconds, base, window):
+def run_once(binary, algo, pattern, backend, block, seconds, base, window, grid_mult=None):
     out_dir = tempfile.mkdtemp(prefix=f"gpg-sweep-{block}-")
     cmd = [
         binary, "-a", algo, "--backend", backend,
         "-w", str(block), "-n", "0", "-b", base, "-t", window,
         pattern, out_dir,
     ]
+    env = os.environ.copy()
+    if grid_mult is not None:
+        env["GPG_CUDA_GRID_MULT"] = str(grid_mult)
     start = time.monotonic()
     master, slave = pty.openpty()
     proc = subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave,
-        close_fds=True,
+        env=env, close_fds=True,
     )
     os.close(slave)
     chunks = []
@@ -81,6 +84,7 @@ def run_once(binary, algo, pattern, backend, block, seconds, base, window):
         "elapsed_s": round(elapsed, 3),
         "timed_out": timed_out,
         "returncode": proc.returncode,
+        "grid_mult": grid_mult,
         "cmd": " ".join(cmd),
     }
 
@@ -96,6 +100,8 @@ def main():
     parser.add_argument("--reps", type=int, default=3)
     parser.add_argument("--base", default="now")
     parser.add_argument("--window", default="5y")
+    parser.add_argument("--grid-mult", type=int, default=None,
+                        help="CUDA blocks per SM (GPG_CUDA_GRID_MULT); omit for binary default")
     parser.add_argument("--out", default="/tmp/gpg-block-sweep.json")
     args = parser.parse_args()
 
@@ -109,7 +115,7 @@ def main():
         for rep in range(1, args.reps + 1):
             row = run_once(
                 binary, args.algo, args.pattern, args.backend,
-                block, args.seconds, args.base, args.window,
+                block, args.seconds, args.base, args.window, args.grid_mult,
             )
             row["rep"] = rep
             results.append(row)

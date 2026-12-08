@@ -292,6 +292,7 @@ void print_help() {
     printf("  -m, --batch-mode [Y/N]        Continue after match (shorthand for -n 0) [default: N]\n");
     printf("  -d, --device <IDS|all>        Device id(s) of the selected backend, e.g. '0', '0,1', 'all' [default: 0]\n");
     printf("  -w, --thread-per-block <N>    Threads per block/threadgroup (multiple of 32, 32..1024) [default: 256]\n");
+    printf("      GPG_CUDA_GRID_MULT=<N>    CUDA blocks per SM, 1..64 [default: 16; environment only]\n");
     printf("      --backend <auto|cuda|metal|vulkan|cpu>\n");
     printf("                                Runtime backend; 'vulkan'/'vk' selects Vulkan compute;\n");
     printf("                                'auto' probes built-in and hot-loaded backends\n");

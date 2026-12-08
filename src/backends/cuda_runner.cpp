@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <stdexcept>
@@ -15,6 +16,17 @@
 
 static_assert(offsetof(Sha1KeyPrecomp, extra) - offsetof(Sha1KeyPrecomp, c0) == sizeof(Sha1Chunk0Precomp),
               "Sha1KeyPrecomp must pack c0 and extra contiguously with zero padding");
+
+static u32 cuda_grid_multiplier() {
+    const char *raw = std::getenv("GPG_CUDA_GRID_MULT");
+    if (raw == nullptr || *raw == '\0')
+        return 16u;
+    char *end = nullptr;
+    const unsigned long value = std::strtoul(raw, &end, 10);
+    if (end == raw || *end != '\0' || value < 1UL || value > 64UL)
+        throw std::runtime_error("GPG_CUDA_GRID_MULT must be an integer in [1, 64]");
+    return static_cast<u32>(value);
+}
 
 const char *cuGetErrorName_wrapper(CUresult err) {
     const char *msg = nullptr;
@@ -91,7 +103,7 @@ CudaDeviceRunner::CudaDeviceRunner(int device_ordinal,
         // Saturate all SMs (e.g., 68 SMs on RTX 3080 -> 1088 blocks, 170 SMs on RTX 5090 -> 2720 blocks).
         uint64_t per_block = static_cast<uint64_t>(thread_per_block_) * 2ULL;
         uint64_t max_needed_blocks = (static_cast<uint64_t>(time_offset_) + per_block - 1ULL) / per_block;
-        uint64_t target_blocks = static_cast<uint64_t>(std::max(sm_count_, 1)) * 16ULL;
+        uint64_t target_blocks = static_cast<uint64_t>(std::max(sm_count_, 1)) * cuda_grid_multiplier();
         grid_blocks_ = static_cast<u32>(std::max<uint64_t>(1ULL, std::min(max_needed_blocks, target_blocks)));
 
         // Allocate tiny per-slot async resources (only 260 bytes VRAM per slot — 0 bytes for h[0..4]!)
