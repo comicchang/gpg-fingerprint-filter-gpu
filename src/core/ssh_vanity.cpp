@@ -1304,29 +1304,60 @@ GeneratedSshMaterial search_ssh_rsa_vanity(const CompiledPattern &pattern,
         std::vector<uint32_t> candidate_exps;
 
         auto runner_worker = [&](GpuDeviceRunner *runner) {
-            while (!modulus_done.load(std::memory_order_relaxed)) {
-                if (stop_signal && *stop_signal)
-                    break;
+            constexpr int kSlots = GpuDeviceRunner::NUM_SLOTS;
+            struct InFlight {
+                bool active = false;
+                uint32_t cur_e_base = 0;
+            };
+            std::array<InFlight, kSlots> inflight{};
+            int inflight_count = 0;
+
+            auto try_submit = [&](int slot) -> bool {
+                if (modulus_done.load(std::memory_order_relaxed) ||
+                    (stop_signal && *stop_signal))
+                    return false;
                 const uint32_t b_start =
                     next_batch_start.fetch_add(batch_window, std::memory_order_relaxed);
                 if (b_start >= max_offsets)
-                    break;
+                    return false;
                 const uint32_t b_len = std::min(batch_window, max_offsets - b_start);
                 const uint32_t cur_e_base = e_base - 2u * b_start;
                 const PreparedSearchJob job =
                     prepare_raw_sha256_job(base_blob, rsa_pat, cur_e_base, b_len);
+                runner->submit_async_job(slot, job);
+                inflight[slot] = {true, cur_e_base};
+                inflight_count++;
+                return true;
+            };
 
-                runner->submit_async_job(0, job);
-                auto batch = runner->collect_job_slot(0);
-                if (!batch.has_value())
-                    continue;
-                modulus_tested.fetch_add(batch->tested_count, std::memory_order_relaxed);
-                if (!batch->matched_offsets.empty()) {
-                    std::lock_guard<std::mutex> lk(hit_mtx);
-                    for (uint32_t off : batch->matched_offsets)
-                        candidate_exps.push_back(cur_e_base - 2u * off);
-                    modulus_done.store(true, std::memory_order_relaxed);
+            for (int s = 0; s < kSlots; ++s) {
+                if (!try_submit(s))
                     break;
+            }
+
+            int next_slot = 0;
+            while (inflight_count > 0) {
+                const int s = next_slot;
+                next_slot = (next_slot + 1) % kSlots;
+                if (!inflight[s].active)
+                    continue;
+                const uint32_t cur_e_base = inflight[s].cur_e_base;
+                inflight[s].active = false;
+                inflight_count--;
+
+                auto batch = runner->collect_job_slot(s);
+                if (batch.has_value()) {
+                    modulus_tested.fetch_add(batch->tested_count, std::memory_order_relaxed);
+                    if (!batch->matched_offsets.empty()) {
+                        std::lock_guard<std::mutex> lk(hit_mtx);
+                        for (uint32_t off : batch->matched_offsets)
+                            candidate_exps.push_back(cur_e_base - 2u * off);
+                        modulus_done.store(true, std::memory_order_relaxed);
+                    }
+                }
+                if (!modulus_done.load(std::memory_order_relaxed) &&
+                    !(stop_signal && *stop_signal)) {
+                    try_submit(s);
                 }
             }
         };
@@ -2154,6 +2185,11 @@ int run_ssh_vanity_cli(const SshCliConfig &conf, volatile int *stop_signal_ptr) 
                     generate_match_functions(backend_kind, compiled).c_str());
         return 0;
     }
+
+    if (conf.backend == "slang" && !conf.dump_kernel && !conf.dry_run)
+        throw std::runtime_error(
+            "--backend slang is a shader codegen dialect for --dump-kernel/--dry-run; "
+            "runtime execution uses --backend auto|cuda|metal|vulkan|cpu");
 
     if (conf.output_dir.empty())
         throw std::runtime_error("missing <output_dir> argument");

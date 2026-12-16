@@ -71,6 +71,8 @@ struct Config {
     std::string ssh_key_id = "vanity-cert";
     bool ssh_host_cert = false;
     bool ssh_ignore_case = false;
+    uint64_t ssh_valid_after = 0;                     // 0 => default (now - 60s)
+    uint64_t ssh_valid_before = 0xFFFFFFFFFFFFFFFFULL; // default forever
 };
 
 // Strict non-empty ASCII decimal uint64_t parser (rejects whitespace, signs, trailing junk, overflow).
@@ -322,6 +324,8 @@ void print_help() {
     printf("      --ssh-principals <CSV>    Certificate principals for -a *-cert [default: user]\n");
     printf("      --ssh-key-id <ID>         Key comment / certificate identity [default: vanity-cert]\n");
     printf("      --ssh-host-cert           Emit host certificate (type 2) instead of user certificate\n");
+    printf("      --ssh-valid-after <TIME>  Certificate valid_after (UNIX epoch or 'now') [default: now-60s]\n");
+    printf("      --ssh-valid-before <TIME> Certificate valid_before (UNIX epoch or 'forever') [default: forever]\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
     printf("  -h, --help                    Show this help message\n");
@@ -535,8 +539,12 @@ static int run_search(const Config &conf) {
         sconf.ssh_pubkey_file = conf.ssh_pubkey_file;
         sconf.principals = conf.ssh_principals;
         sconf.key_id = conf.ssh_key_id;
+        if (conf.ssh_valid_after != 0 && conf.ssh_valid_after > conf.ssh_valid_before)
+            throw CliUsageError("--ssh-valid-after must be <= --ssh-valid-before");
         sconf.host_cert = conf.ssh_host_cert;
         sconf.ignore_case = conf.ssh_ignore_case;
+        sconf.valid_after = conf.ssh_valid_after;
+        sconf.valid_before = conf.ssh_valid_before;
         sconf.dry_run = conf.dry_run;
         sconf.dump_kernel = conf.dump_kernel;
         sconf.threads = conf.gpg_thread;
@@ -572,8 +580,8 @@ static int run_search(const Config &conf) {
     // all (it evaluates with the shared reference matcher), so it is treated separately.
     const std::string requested_backend = conf.backend;
     if (requested_backend == "slang" && !conf.dump_kernel && !conf.dry_run)
-        throw CliUsageError("--backend slang is a shader dialect for --dump-kernel/--dry-run; "
-                            "use --backend cuda|vulkan with GPG_CUDA_SLANG=1 or GPG_VULKAN_SLANG=1");
+        throw CliUsageError("--backend slang is a shader codegen dialect for --dump-kernel/--dry-run; "
+                            "runtime execution uses --backend auto|cuda|metal|vulkan|cpu");
     const bool cpu_dialect = requested_backend == "cpu";
     const GpuBackendKind backend_kind =
         cpu_dialect ? GpuBackendKind::Cuda
@@ -1011,6 +1019,16 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--ssh-ignore-case") {
                 reject_inline();
                 conf.ssh_ignore_case = true;
+            } else if (arg == "--ssh-valid-after") {
+                const std::string raw = to_lower_ascii(value(arg));
+                conf.ssh_valid_after =
+                    (raw == "now") ? static_cast<uint64_t>(std::time(nullptr))
+                                   : parse_strict_u64(raw, "--ssh-valid-after");
+            } else if (arg == "--ssh-valid-before") {
+                const std::string raw = to_lower_ascii(value(arg));
+                conf.ssh_valid_before =
+                    (raw == "forever") ? 0xFFFFFFFFFFFFFFFFULL
+                                       : parse_strict_u64(raw, "--ssh-valid-before");
             } else if (arg == "--") {
                 for (int j = i + 1; j < argc; j++)
                     positional.emplace_back(argv[j]);

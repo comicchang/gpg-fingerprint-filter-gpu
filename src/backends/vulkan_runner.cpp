@@ -676,32 +676,19 @@ void VulkanDeviceRunner::ensure_kernel_compiled(u32 n_chunk) {
     if (kernel_cache_.find(n_chunk) != kernel_cache_.end())
         return;
 
+    std::string source =
+        generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, subgroup_supported_);
     std::string log;
-    std::vector<uint32_t> spirv;
-    const char *use_slang = std::getenv("GPG_VULKAN_SLANG");
-    if (use_slang && std::atoi(use_slang) != 0) {
-        const std::string slang_src =
-            generate_fused_kernel(GpuBackendKind::Slang, n_chunk, pattern_, subgroup_supported_);
-        spirv = compile_slang_to_spirv(slang_src, log, subgroup_supported_);
-        if (spirv.empty()) {
-            std::fprintf(stderr, "[vulkan] GPG_VULKAN_SLANG fallback to GLSL: %s\n", log.c_str());
-            log.clear();
-        }
-    }
-    if (spirv.empty()) {
-        std::string source =
-            generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, subgroup_supported_);
+    std::vector<uint32_t> spirv = compile_glsl_to_spirv(source, log);
+    if (spirv.empty() && subgroup_supported_) {
+        // A driver may advertise BASIC subgroup ops but still reject the ballot extension.
+        // Fall back to the portable full-80-round kernel instead of failing the whole backend.
+        std::fprintf(stderr, "[vulkan] subgroup early-exit compile failed; falling back: %s\n",
+                     log.c_str());
+        subgroup_supported_ = false;
+        source = generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, false);
+        log.clear();
         spirv = compile_glsl_to_spirv(source, log);
-        if (spirv.empty() && subgroup_supported_) {
-            // A driver may advertise BASIC subgroup ops but still reject the ballot extension.
-            // Fall back to the portable full-80-round kernel instead of failing the whole backend.
-            std::fprintf(stderr, "[vulkan] subgroup early-exit compile failed; falling back: %s\n",
-                         log.c_str());
-            subgroup_supported_ = false;
-            source = generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, false);
-            log.clear();
-            spirv = compile_glsl_to_spirv(source, log);
-        }
     }
     if (spirv.empty())
         throw std::runtime_error("Vulkan GLSL -> SPIR-V compilation failed on '" + info_.name +

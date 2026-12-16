@@ -60,7 +60,8 @@ ssh-keygen -lf ./ssh-out/ssh-rsa2048-1-*.pub
 
 # 4. Generate an OpenSSH user certificate whose `ssh-keygen -lf` & `-Lf` show `SHA256:Cert...`
 ./build/gpg-fingerprint-filter-gpu -a ssh-rsa-cert \
-  --ssh-principals alice,devops --ssh-key-id "alice@prod" "^Cert" ./ssh-cert-out
+  --ssh-principals alice,devops --ssh-key-id "alice@prod" \
+  --ssh-valid-after now --ssh-valid-before forever "^Cert" ./ssh-cert-out
 ssh-keygen -lf ./ssh-cert-out/*-cert.pub
 ssh-keygen -Lf ./ssh-cert-out/*-cert.pub
 

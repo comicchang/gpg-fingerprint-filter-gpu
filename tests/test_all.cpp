@@ -2473,7 +2473,8 @@ int main() {
             std::ofstream f(p, std::ios::binary);
             f << s;
             f.close();
-            std::system(("chmod 600 '" + p + "'").c_str());
+            check(std::system(("chmod 600 '" + p + "'").c_str()) == 0,
+                  "chmod 600 temp ssh test file");
         };
         write_f(dir + "/id_ed", ed_mat.private_key_pem);
         write_f(dir + "/id_ed.pub", ed_mat.public_key_line);
@@ -2533,7 +2534,8 @@ int main() {
                   std::string("ssh-keygen -y derives identical .pub for ") + stem);
         }
 
-        std::system(("rm -rf '" + dir + "'").c_str());
+        const int rm_rc = std::system(("rm -rf '" + dir + "'").c_str());
+        (void)rm_rc;
         std::cout << "      [OK] ssh-keygen -lf / -Lf / -y verified Ed25519, NIST P-256/384/521, RSA & OpenSSH certs\n";
     }
 #endif

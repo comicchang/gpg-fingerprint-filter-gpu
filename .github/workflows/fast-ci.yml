@@ -24,7 +24,7 @@ concurrency:
 jobs:
   linux-cpu-and-vulkan-spirv:
     name: Linux CPU + Vulkan SPIR-V + Static Backends
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
 
     steps:

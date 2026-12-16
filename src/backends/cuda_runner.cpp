@@ -123,7 +123,7 @@ CudaDeviceRunner::CudaDeviceRunner(int device_ordinal,
             CU_CALL(cuMemAlloc, &slots_[i].d_matches, sizeof(MatchBuffer));
             CU_CALL(cuMemsetD32, slots_[i].d_matches, 0u, 1);
             CU_CALL(cuMemAllocHost, reinterpret_cast<void **>(&slots_[i].h_matches), sizeof(MatchBuffer));
-            std::memset(slots_[i].h_matches, 0, sizeof(MatchBuffer));
+            *slots_[i].h_matches = MatchBuffer{};
         }
     } catch (...) {
         cleanup();
@@ -177,30 +177,6 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
     bind_ctx();
     const char *kernel_name = pattern_.sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused";
     const int dev_cc = cc_major_ * 10 + cc_minor_;
-
-    const char *use_slang = std::getenv("GPG_CUDA_SLANG");
-    if (use_slang && std::atoi(use_slang) != 0) {
-        const std::string slang_src = generate_fused_kernel(GpuBackendKind::Slang, n_chunk, pattern_);
-        std::string slang_log;
-        const std::string ptx = compile_slang_to_ptx(slang_src, dev_cc, slang_log);
-        if (!ptx.empty()) {
-            CompiledKernel ck;
-            CUresult load_res = cuModuleLoadData(&ck.module, ptx.c_str());
-            if (load_res == CUDA_SUCCESS) {
-                CUresult fn_res = cuModuleGetFunction(&ck.func, ck.module, kernel_name);
-                if (fn_res == CUDA_SUCCESS) {
-                    info_.detail = "CC " + std::to_string(cc_major_) + "." + std::to_string(cc_minor_) +
-                                   ", " + std::to_string(sm_count_) + " SMs, target slang_ptx_" +
-                                   std::to_string(dev_cc);
-                    return ck;
-                }
-                cuModuleUnload(ck.module);
-            }
-        } else {
-            std::fprintf(stderr, "[cuda] GPG_CUDA_SLANG fallback to NVRTC: %s\n", slang_log.c_str());
-        }
-    }
-
     std::string cuda_src = generate_fused_cuda_kernel(n_chunk, pattern_);
 
     // Build candidate architecture list:
