@@ -858,7 +858,7 @@ static inline uint32_t extract_b64_sextet(const uint32_t *h, int p) {
     const int k_hi = 32 - b0; // 4 or 2
     const int k_lo = 6 - k_hi;
     const uint32_t hi = h[w0] & ((1u << k_hi) - 1u);
-    const uint32_t lo = h[w0 + 1] >> (32 - k_lo);
+    const uint32_t lo = (w0 + 1 < 8) ? (h[w0 + 1] >> (32 - k_lo)) : 0u;
     return (hi << k_lo) | lo;
 }
 

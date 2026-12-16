@@ -93,3 +93,23 @@ GnuPG's `ed448` and `cv448` use 64-hex SHA-256 LibrePGP v5 packets. Pass `--prim
 
 gpg --import ./v5-subkeys/<SUBKEY_TS>-<SUBKEY_64HEX>.gpg
 ```
+
+---
+
+## 5. Verifying a `nistp384` Vanity Key & Retiring an Existing Ed25519 Key
+
+Use the helper script [scripts/import_nistp384_key.sh](../scripts/import_nistp384_key.sh) to verify a generated `nistp384` `.gpg` key in an isolated temporary `GNUPGHOME` before touching your real keyring:
+
+```bash
+# 1) Offline verification in an isolated temp GNUPGHOME (safe, zero side effects)
+./scripts/import_nistp384_key.sh ~/Downloads/<TS>-<FPR>.gpg
+
+# 2) Import into your real keyring and print guided gpg --edit-key / Ed25519 retirement steps
+./scripts/import_nistp384_key.sh --import ~/Downloads/<TS>-<FPR>.gpg
+```
+
+Recommended migration checklist from legacy `ed25519` to `nistp384`:
+1. **Verify & import** the `nistp384` primary key, run `adduid` -> remove placeholder `NONAME` (`uid 1`, `deluid`) -> set a strong passphrase (`passwd`).
+2. **Add a NIST P-384 encryption subkey**: inside `gpg --expert --edit-key <NEW_FPR>`, run `addkey` -> `(10) ECC (encrypt only)` -> `(4) NIST P-384` (or graft a vanity `nistp384ecdh` subkey via Section 2 above).
+3. **Generate a backup revocation certificate** immediately: `gpg --output <NEW_FPR>.rev.asc --gen-revoke <NEW_FPR>` and store it offline.
+4. **Transition & retire Ed25519**: optionally cross-sign the new key with your old Ed25519 key (`gpg -u <OLD_ED25519_FPR> --sign-key <NEW_FPR>`), update GitHub / Git signing (`git config --global user.signingkey <NEW_FPR>`), then revoke the old Ed25519 key with reason `3 = Key is no longer used` and publish the revocation.

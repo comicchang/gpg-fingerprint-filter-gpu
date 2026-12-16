@@ -17,3 +17,14 @@
   diagnostics, and `bench/block_sweep.py`.
 - Deduplicated shared core object compilation and fixed `GPG_STATIC_BACKENDS=ON` macro/include
   wiring in CMake.
+- Added OpenSSH public key and certificate vanity fingerprint search (`ssh-ed25519`, `ssh-nistp*`,
+  `ssh-rsa*`, `ssh-cert`, `ssh-rsa-cert`) with 6-bit Base64 SWAR matching, double-buffered GPU
+  `ssh-rsa` exponent stepping, `--ssh-valid-after`/`--ssh-valid-before`, and Montgomery ECDSA P-256
+  fixed-pubkey certificate signing.
+- Added SHA-256 Round-60 `h7` early exit, Block 0 schedule precomputation, ARMv8-SHA2 CPU
+  acceleration, and Slang shader codegen dialect (`--backend slang` for `--dump-kernel`/`--dry-run`).
+- Added exact `check_h4`/`check_h7` logical subsumption pruning for multi-clause trailing guards.
+- Collapsed Lane-B Chunk 0 GF(2) message schedule via odd/even `tB = tA ^ 1u` pairs (+5% on NVIDIA L4,
+  reducing register pressure from 39 to 36).
+- Hardened Fast CI on `ubuntu-24.04` with mandatory Vulkan SPIR-V validation and static-backends gate,
+  and added `scripts/import_nistp384_key.sh` for NIST P-384 key verification and Ed25519 retirement.
