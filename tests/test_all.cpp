@@ -676,8 +676,9 @@ void test_generated_cuda_kernel_on_cpu() {
         check(ksrc == generate_fused_kernel(GpuBackendKind::Cuda, chunks, pat),
               tc.name + " generate_fused_cuda_kernel wrapper == generate_fused_kernel(Cuda)");
 
-        // Compute ground truth with libgcrypt and the CPU matcher.
-        const uint32_t base_time = 0x65010008u; // Exercises a low-half timestamp rollover.
+        // Alternate even and odd base_time so both align_skip=1 and align_skip=0 paths in the
+        // tB = tA ^ 1u GF(2) differential schedule (plus low-half timestamp rollover) are verified.
+        const uint32_t base_time = (ci & 1u) ? 0x65010009u : 0x65010008u;
         const std::vector<uint32_t> expected_offsets =
             expected_offsets_for(key, fpr_pkt, sha256, pat, base_time, tc.n_offsets);
         check(!expected_offsets.empty(), tc.name + " should have >= 1 expected hit in test window");
@@ -1576,7 +1577,7 @@ void test_generated_vulkan_kernel_on_cpu() {
             check(has_substr(vk, "RND0_2(") && has_substr(vk, "RND1_2(") &&
                       !has_substr(vk, "u32 wA[16], wB[16];"),
                   tc.name + " keeps 2-way ILP lanes without rolling window");
-            check(has_substr(vk, "if (offA > 0xFFFFFFFFu - step) break;"),
+            check(has_substr(vk, "if (pairA > 0xFFFFFFFFu - step) break;"),
                   tc.name + " guards the 32-bit grid-stride increment against wraparound");
             if (chunks > 1) {
                 check(has_substr(vk, "ExtraChunkArgs extra[" + std::to_string(chunks - 1) + "];"),
@@ -1770,8 +1771,8 @@ int main() {
         check(has_substr(vk, "warp_all(!(passA || passB))"),
               sub_name + " gates the early-exit with warp_all");
         check(has_substr(vk, "loop_end"), sub_name + " emits the 64-aligned loop_end");
-        check(has_substr(vk, "hasA = (offA < total_offsets)"),
-              sub_name + " masks tail lanes through hasA");
+        check(has_substr(vk, "hasA = (pairA >= align_skip) && (pairA < pair_total)"),
+              sub_name + " masks head/tail lanes through hasA");
 
         // ---- glslangValidator: the subgroup variant must still be valid Vulkan SPIR-V ----
         if (have_glslang) {

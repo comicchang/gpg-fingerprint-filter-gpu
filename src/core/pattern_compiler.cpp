@@ -3874,8 +3874,8 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 #if GPG_EARLY_EXIT_MODE == 3
         if (vulkan) {
             ss << pad << "if (!(passA || passB)) {\n"
-               << pad << "    if (offA > 0xFFFFFFFFu - step) break;\n"
-               << pad << "    offA += step;\n"
+               << pad << "    if (pairA > 0xFFFFFFFFu - step) break;\n"
+               << pad << "    pairA += step;\n"
                << pad << "    continue;\n"
                << pad << "}\n";
         } else {
@@ -3883,11 +3883,11 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         }
 #else
         if (vulkan) {
-            // Vulkan keeps the increment in the loop body, so `continue` must advance offA here;
+            // Vulkan keeps the increment in the loop body, so `continue` must advance pairA here;
             // otherwise the subgroup loops forever on the skip path.
             ss << pad << "if (warp_all(!(passA || passB))) {\n"
-               << pad << "    if (offA > 0xFFFFFFFFu - step) break;\n"
-               << pad << "    offA += step;\n"
+               << pad << "    if (pairA > 0xFFFFFFFFu - step) break;\n"
+               << pad << "    pairA += step;\n"
                << pad << "    continue;\n"
                << pad << "}\n";
         } else {
@@ -3912,37 +3912,62 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
     }
     if (vulkan) {
         ss << R"GLSL(
-    u32 offA = tid * 2u;
+    // Align each 2-way ILP pair to an (odd, even) timestamp pair (tA, tB = tA ^ 1u) so
+    // Chunk 0's GF(2)-linear message schedule satisfies W_B[i] = W_A[i] ^ D[i] with a
+    // compile-time constant D[i], eliminating all Lane-B rotations and multi-XOR trees.
+    const u32 align_skip = ((base_time & 1u) == 0u) ? 1u : 0u;
+    const u32 base_odd = base_time | 1u;
+    const u32 pair_total = (total_offsets > 0xFFFFFFFFu - align_skip)
+                               ? 0xFFFFFFFFu
+                               : (total_offsets + align_skip);
+    u32 pairA = tid * 2u;
     const u32 step = stride * 2u;
     // Round up to a multiple of 64 (32 lanes * 2 ILP) so every subgroup stays converged at the
-    // tail. Lanes past total_offsets compute a garbage candidate, but hasA/hasB mask all records.
-    const u32 loop_end = (total_offsets > 0xFFFFFFC0u)
-                             ? total_offsets
-                             : ((total_offsets + 63u) & ~63u);
-    for (; offA < loop_end; ) {
-        const u32 offB = offA + 1u;
-        const bool hasA = (offA < total_offsets);
-        const bool hasB = (offB < total_offsets);
-        const u32 tA = base_time - offA;
-        const u32 tB = hasB ? (base_time - offB) : tA;
+    // tail. Lanes past pair_total compute a dummy odd/even pair, masked out by hasA/hasB.
+    const u32 loop_end = (pair_total > 0xFFFFFFC0u)
+                             ? pair_total
+                             : ((pair_total + 63u) & ~63u);
+    for (; pairA < loop_end; ) {
+        const u32 pairB = pairA + 1u;
+        const bool hasA = (pairA >= align_skip) && (pairA < pair_total);
+        const bool hasB = (pairB < pair_total);
+        const u32 offA = hasA ? (pairA - align_skip) : 0u;
+        const u32 offB = hasB ? (pairB - align_skip) : 0u;
+        const u32 tA = (pairA < pair_total) ? (base_odd - pairA) : base_odd;
 )GLSL";
     } else {
         const std::string align = "63";
-        ss << "\n    const u64 total64  = (u64)total_offsets;\n"
+        ss << "\n    // Align each 2-way ILP pair to an (odd, even) timestamp pair (tA, tB = tA ^ 1u)\n"
+           << "    // so Chunk 0's GF(2) message schedule collapses Lane B to W_B[i] = W_A[i] ^ D[i].\n"
+           << "    const u32 align_skip = ((base_time & 1u) == 0u) ? 1u : 0u;\n"
+           << "    const u32 base_odd   = base_time | 1u;\n"
+           << "    const u64 total64    = (u64)total_offsets + (u64)align_skip;\n"
            << "    const u64 loop_end = (total64 + " << align << U << ") & ~" << align << U << ";\n"
-           << "    const u64 step     = (u64)stride * 2" << U << ";\n"
-           << "    for (u64 offA64 = (u64)tid * 2" << U << "; offA64 < loop_end; offA64 += step) {\n"
-           << "        const u64 offB64 = offA64 + 1" << U << ";\n"
-           << "        const bool hasA = (offA64 < total64);\n"
-           << "        const bool hasB = (offB64 < total64);\n"
-           << "        const u32 offA = (u32)offA64;\n"
-           << "        const u32 offB = (u32)offB64;\n"
-           << "        const u32 tA = hasA ? (base_time - offA) : base_time;\n"
-           << "        const u32 tB = hasB ? (base_time - offB) : tA;\n";
+           << "    const u64 step       = (u64)stride * 2" << U << ";\n"
+           << "    for (u64 pairA64 = (u64)tid * 2" << U << "; pairA64 < loop_end; pairA64 += step) {\n"
+           << "        const u64 pairB64 = pairA64 + 1" << U << ";\n"
+           << "        const bool hasA = (pairA64 >= (u64)align_skip) && (pairA64 < total64);\n"
+           << "        const bool hasB = (pairB64 < total64);\n"
+           << "        const u32 offA = hasA ? (u32)(pairA64 - (u64)align_skip) : 0u;\n"
+           << "        const u32 offB = hasB ? (u32)(pairB64 - (u64)align_skip) : 0u;\n"
+           << "        const u32 tA = (pairA64 < total64) ? (base_odd - (u32)pairA64) : base_odd;\n";
     }
 
-    ss << "\n        // --- Chunk 0 (Rounds 0..5 constant-folded + full 80-round GF(2) linear schedule) ---\n"
-       << "        const u32 a2A = " << c0f("r1_base") << " + tA, a2B = " << c0f("r1_base") << " + tB;\n"
+    // Exact GF(2) differential constants D[i] = W(t ^ 1)[i] ^ W(t)[i] for i = 16..79.
+    // Because tA is always odd and tB = tA - 1u == tA ^ 1u, every varying Chunk 0 word for Lane B
+    // reduces to a single immediate XOR with Lane A's word (zero Lane-B rotations/XOR trees/loads).
+    auto emit_gf2_rnd = [&](const char *macro, const char *kconst, const std::string &wA_expr,
+                            uint32_t diff_mask) {
+        if (diff_mask == 0u) {
+            ss << "        " << macro << "(" << wA_expr << ", " << wA_expr << ");\n";
+        } else {
+            ss << "        { const u32 _wA = " << wA_expr << "; " << macro << "(_wA + " << kconst
+               << ", (_wA ^ " << hex32(diff_mask) << ") + " << kconst << "); }\n";
+        }
+    };
+
+    ss << "\n        // --- Chunk 0 (Rounds 0..5 constant-folded + tB=tA^1 GF(2) differential schedule) ---\n"
+       << "        const u32 a2A = " << c0f("r1_base") << " + tA, a2B = a2A - 1u;\n"
        << "        const u32 a3A = rotl32(a2A, 5u) + " << c0f("r2_base") << ";\n"
        << "        const u32 a3B = rotl32(a2B, 5u) + " << c0f("r2_base") << ";\n"
        << "        const u32 a4A = rotl32(a3A, 5u) + lop3_ch(a2A, " << c0f("c3") << ", " << c0f("d3") << ") + " << c0f("r3_ek") << ";\n"
@@ -3963,94 +3988,97 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
            << "            RND0_2(wk, wk);\n"
            << "        }\n";
     }
-    ss << "\n        // Rounds 16..59 (full GF(2) schedule; zero rolling-window registers)\n";
-    ss << "        RND0_2(" << wbase(0) << ", " << wbase(0) << ");\n"
-       << "        RND0_2((" << wbase(1) << " ^ rotl32(tA, 1u)) + SHA1_K0, (" << wbase(1) << " ^ rotl32(tB, 1u)) + SHA1_K0);\n"
-       << "        RND0_2(" << wbase(2) << ", " << wbase(2) << ");\n"
-       << "        RND0_2(" << wbase(3) << ", " << wbase(3) << ");\n"
-       << "        const u32 r2A = rotl32(tA, 2u), r2B = rotl32(tB, 2u);\n"
-       << "        RND1_2((" << wbase(4) << " ^ r2A) + SHA1_K1, (" << wbase(4) << " ^ r2B) + SHA1_K1);\n"
-       << "        RND1_2(" << wbase(5) << ", " << wbase(5) << ");\n"
-       << "        RND1_2(" << wbase(6) << ", " << wbase(6) << ");\n"
-       << "        const u32 r3A = rotl32(tA, 3u), r3B = rotl32(tB, 3u);\n"
-       << "        RND1_2((" << wbase(7) << " ^ r3A) + SHA1_K1, (" << wbase(7) << " ^ r3B) + SHA1_K1);\n"
-       << "        RND1_2(" << wbase(8) << ", " << wbase(8) << ");\n"
-       << "        RND1_2((" << wbase(9) << " ^ r2A) + SHA1_K1, (" << wbase(9) << " ^ r2B) + SHA1_K1);\n"
-       << "        const u32 r4A = rotl32(tA, 4u), r4B = rotl32(tB, 4u);\n"
-       << "        RND1_2((" << wbase(10) << " ^ r4A) + SHA1_K1, (" << wbase(10) << " ^ r4B) + SHA1_K1);\n"
-       << "        RND1_2(" << wbase(11) << ", " << wbase(11) << ");\n"
-       << "        RND1_2(" << wbase(12) << ", " << wbase(12) << ");\n"
-       << "        RND1_2((" << wbase(13) << " ^ rotl32(tA, 5u)) + SHA1_K1, (" << wbase(13) << " ^ rotl32(tB, 5u)) + SHA1_K1);\n"
-       << "        RND1_2(" << wbase(14) << ", " << wbase(14) << ");\n"
-       << "        RND1_2(lop3_xor3(" << wbase(15) << ", r2A, r4A) + SHA1_K1, lop3_xor3(" << wbase(15) << ", r2B, r4B) + SHA1_K1);\n"
-       << "        const u32 r6A = rotl32(tA, 6u), r6B = rotl32(tB, 6u);\n"
-       << "        RND1_2((" << wbase(16) << " ^ r6A) + SHA1_K1, (" << wbase(16) << " ^ r6B) + SHA1_K1);\n"
-       << "        RND1_2(lop3_xor3(" << wbase(17) << ", r2A, r3A) + SHA1_K1, lop3_xor3(" << wbase(17) << ", r2B, r3B) + SHA1_K1);\n"
-       << "        RND1_2(" << wbase(18) << ", " << wbase(18) << ");\n"
-       << "        const u32 r7A = rotl32(tA, 7u), r7B = rotl32(tB, 7u);\n"
-       << "        RND1_2((" << wbase(19) << " ^ r7A) + SHA1_K1, (" << wbase(19) << " ^ r7B) + SHA1_K1);\n"
-       << "        RND1_2((" << wbase(20) << " ^ r4A) + SHA1_K1, (" << wbase(20) << " ^ r4B) + SHA1_K1);\n"
-       << "        const u32 p4_6A = r4A ^ r6A, p4_6B = r4B ^ r6B;\n"
-       << "        RND1_2((" << wbase(21) << " ^ p4_6A) + SHA1_K1, (" << wbase(21) << " ^ p4_6B) + SHA1_K1);\n"
-       << "        const u32 r8A = rotl32(tA, 8u), r8B = rotl32(tB, 8u);\n"
-       << "        RND1_2((" << wbase(22) << " ^ r8A) + SHA1_K1, (" << wbase(22) << " ^ r8B) + SHA1_K1);\n"
-       << "        RND1_2((" << wbase(23) << " ^ r4A) + SHA1_K1, (" << wbase(23) << " ^ r4B) + SHA1_K1);\n"
-       << "        RND2_2(" << wbase(24) << ", " << wbase(24) << ");\n"
-       << "        RND2_2(lop3_xor3(" << wbase(25) << ", r4A, rotl32(tA, 9u)) + SHA1_K2, lop3_xor3(" << wbase(25) << ", r4B, rotl32(tB, 9u)) + SHA1_K2);\n"
-       << "        RND2_2(" << wbase(26) << ", " << wbase(26) << ");\n"
-       << "        RND2_2(lop3_xor3(" << wbase(27) << ", r6A, r8A) + SHA1_K2, lop3_xor3(" << wbase(27) << ", r6B, r8B) + SHA1_K2);\n"
-       << "        const u32 r10A = rotl32(tA, 10u), r10B = rotl32(tB, 10u);\n"
-       << "        RND2_2((" << wbase(28) << " ^ r10A) + SHA1_K2, (" << wbase(28) << " ^ r10B) + SHA1_K2);\n"
-       << "        RND2_2((" << wbase(29) << " ^ lop3_xor3(r3A, r6A, r7A)) + SHA1_K2, (" << wbase(29) << " ^ lop3_xor3(r3B, r6B, r7B)) + SHA1_K2);\n"
-       << "        RND2_2(" << wbase(30) << ", " << wbase(30) << ");\n"
-       << "        const u32 r11A = rotl32(tA, 11u), r11B = rotl32(tB, 11u);\n"
-       << "        RND2_2(lop3_xor3(" << wbase(31) << ", r4A, r11A) + SHA1_K2, lop3_xor3(" << wbase(31) << ", r4B, r11B) + SHA1_K2);\n"
-       << "        const u32 p4_8A = r4A ^ r8A, p4_8B = r4B ^ r8B;\n"
-       << "        RND2_2((" << wbase(32) << " ^ p4_8A) + SHA1_K2, (" << wbase(32) << " ^ p4_8B) + SHA1_K2);\n"
-       << "        RND2_2(lop3_xor3(" << wbase(33) << ", p4_8A, lop3_xor3(r3A, rotl32(tA, 5u), r10A)) + SHA1_K2, lop3_xor3(" << wbase(33) << ", p4_8B, lop3_xor3(r3B, rotl32(tB, 5u), r10B)) + SHA1_K2);\n"
-       << "        const u32 r12A = rotl32(tA, 12u), r12B = rotl32(tB, 12u);\n"
-       << "        RND2_2((" << wbase(34) << " ^ r12A) + SHA1_K2, (" << wbase(34) << " ^ r12B) + SHA1_K2);\n"
-       << "        RND2_2((" << wbase(35) << " ^ r8A) + SHA1_K2, (" << wbase(35) << " ^ r8B) + SHA1_K2);\n"
-       << "        RND2_2((" << wbase(36) << " ^ p4_6A) + SHA1_K2, (" << wbase(36) << " ^ p4_6B) + SHA1_K2);\n"
-       << "        RND2_2(lop3_xor3(" << wbase(37) << ", p4_8A, rotl32(tA, 13u)) + SHA1_K2, lop3_xor3(" << wbase(37) << ", p4_8B, rotl32(tB, 13u)) + SHA1_K2);\n"
-       << "        RND2_2(" << wbase(38) << ", " << wbase(38) << ");\n"
-       << "        RND2_2((" << wbase(39) << " ^ lop3_xor3(r7A, r10A, r12A)) + SHA1_K2, (" << wbase(39) << " ^ lop3_xor3(r7B, r10B, r12B)) + SHA1_K2);\n"
-       << "        const u32 r14A = rotl32(tA, 14u), r14B = rotl32(tB, 14u);\n"
-       << "        RND2_2((" << wbase(40) << " ^ r14A) + SHA1_K2, (" << wbase(40) << " ^ r14B) + SHA1_K2);\n"
-       << "        RND2_2(lop3_xor3(" << wbase(41) << ", p4_6A, lop3_xor3(r7A, r10A, r11A)) + SHA1_K2, lop3_xor3(" << wbase(41) << ", p4_6B, lop3_xor3(r7B, r10B, r11B)) + SHA1_K2);\n"
-       << "        RND2_2((" << wbase(42) << " ^ r8A) + SHA1_K2, (" << wbase(42) << " ^ r8B) + SHA1_K2);\n"
-       << "        RND2_2(lop3_xor3(" << wbase(43) << ", p4_8A, rotl32(tA, 15u)) + SHA1_K2, lop3_xor3(" << wbase(43) << ", p4_8B, rotl32(tB, 15u)) + SHA1_K2);\n";
+    ss << "\n        // Rounds 16..59 (GF(2) direct schedule for Lane A; immediate XOR diff for Lane B)\n";
+    emit_gf2_rnd("RND0_2", "SHA1_K0", wbase(0), 0u);
+    emit_gf2_rnd("RND0_2", "SHA1_K0", "(" + wbase(1) + " ^ rotl32(tA, 1u))", 0x00000002u);
+    emit_gf2_rnd("RND0_2", "SHA1_K0", wbase(2), 0u);
+    emit_gf2_rnd("RND0_2", "SHA1_K0", wbase(3), 0u);
+    ss << "        const u32 r2A = rotl32(tA, 2u);\n";
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(4) + " ^ r2A)", 0x00000004u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", wbase(5), 0u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", wbase(6), 0u);
+    ss << "        const u32 r3A = rotl32(tA, 3u);\n";
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(7) + " ^ r3A)", 0x00000008u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", wbase(8), 0u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(9) + " ^ r2A)", 0x00000004u);
+    ss << "        const u32 r4A = rotl32(tA, 4u);\n";
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(10) + " ^ r4A)", 0x00000010u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", wbase(11), 0u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", wbase(12), 0u);
+    ss << "        const u32 r5A = rotl32(tA, 5u);\n";
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(13) + " ^ r5A)", 0x00000020u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", wbase(14), 0u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "lop3_xor3(" + wbase(15) + ", r2A, r4A)", 0x00000014u);
+    ss << "        const u32 r6A = rotl32(tA, 6u);\n";
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(16) + " ^ r6A)", 0x00000040u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "lop3_xor3(" + wbase(17) + ", r2A, r3A)", 0x0000000Cu);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", wbase(18), 0u);
+    ss << "        const u32 r7A = rotl32(tA, 7u);\n";
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(19) + " ^ r7A)", 0x00000080u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(20) + " ^ r4A)", 0x00000010u);
+    ss << "        const u32 p4_6A = r4A ^ r6A;\n";
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(21) + " ^ p4_6A)", 0x00000050u);
+    ss << "        const u32 r8A = rotl32(tA, 8u);\n";
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(22) + " ^ r8A)", 0x00000100u);
+    emit_gf2_rnd("RND1_2", "SHA1_K1", "(" + wbase(23) + " ^ r4A)", 0x00000010u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", wbase(24), 0u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "lop3_xor3(" + wbase(25) + ", r4A, rotl32(tA, 9u))", 0x00000210u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", wbase(26), 0u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "lop3_xor3(" + wbase(27) + ", r6A, r8A)", 0x00000140u);
+    ss << "        const u32 r10A = rotl32(tA, 10u);\n";
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "(" + wbase(28) + " ^ r10A)", 0x00000400u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "(" + wbase(29) + " ^ lop3_xor3(r3A, r6A, r7A))", 0x000000C8u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", wbase(30), 0u);
+    ss << "        const u32 r11A = rotl32(tA, 11u);\n";
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "lop3_xor3(" + wbase(31) + ", r4A, r11A)", 0x00000810u);
+    ss << "        const u32 p4_8A = r4A ^ r8A;\n";
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "(" + wbase(32) + " ^ p4_8A)", 0x00000110u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "lop3_xor3(" + wbase(33) + ", p4_8A, lop3_xor3(r3A, r5A, r10A))", 0x00000538u);
+    ss << "        const u32 r12A = rotl32(tA, 12u);\n";
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "(" + wbase(34) + " ^ r12A)", 0x00001000u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "(" + wbase(35) + " ^ r8A)", 0x00000100u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "(" + wbase(36) + " ^ p4_6A)", 0x00000050u);
+    ss << "        const u32 r13A = rotl32(tA, 13u);\n";
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "lop3_xor3(" + wbase(37) + ", p4_8A, r13A)", 0x00002110u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", wbase(38), 0u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "(" + wbase(39) + " ^ lop3_xor3(r7A, r10A, r12A))", 0x00001480u);
+    ss << "        const u32 r14A = rotl32(tA, 14u);\n";
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "(" + wbase(40) + " ^ r14A)", 0x00004000u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "lop3_xor3(" + wbase(41) + ", p4_6A, lop3_xor3(r7A, r10A, r11A))", 0x00000CD0u);
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "(" + wbase(42) + " ^ r8A)", 0x00000100u);
+    ss << "        const u32 r15A = rotl32(tA, 15u);\n";
+    emit_gf2_rnd("RND2_2", "SHA1_K2", "lop3_xor3(" + wbase(43) + ", p4_8A, r15A)", 0x00008110u);
 
     auto emit_chunk0_r60_75 = [&]() {
-        ss << "\n        // Rounds 60..75 (GF(2) direct schedule)\n"
-           << "        const u32 p8_12A = r8A ^ r12A, p8_12B = r8B ^ r12B;\n"
-           << "        RND1_2((" << wbase(44) << " ^ p8_12A) + SHA1_K3, (" << wbase(44) << " ^ p8_12B) + SHA1_K3);\n"
-           << "        RND1_2(lop3_xor3(" << wbase(45) << ", p8_12A, lop3_xor3(r4A, r7A, r14A)) + SHA1_K3, lop3_xor3(" << wbase(45) << ", p8_12B, lop3_xor3(r4B, r7B, r14B)) + SHA1_K3);\n"
-           << "        const u32 r16A = rotl32(tA, 16u), r16B = rotl32(tB, 16u);\n"
-           << "        RND1_2((" << wbase(46) << " ^ r16A) + SHA1_K3, (" << wbase(46) << " ^ r16B) + SHA1_K3);\n"
-           << "        const u32 p46812A = p4_6A ^ p8_12A, p46812B = p4_6B ^ p8_12B;\n"
-           << "        RND1_2((" << wbase(47) << " ^ p46812A) + SHA1_K3, (" << wbase(47) << " ^ p46812B) + SHA1_K3);\n"
-           << "        RND1_2((" << wbase(48) << " ^ r8A) + SHA1_K3, (" << wbase(48) << " ^ r8B) + SHA1_K3);\n"
-           << "        RND1_2(lop3_xor3(" << wbase(49) << ", p46812A, r7A ^ rotl32(tA, 17u)) + SHA1_K3, lop3_xor3(" << wbase(49) << ", p46812B, r7B ^ rotl32(tB, 17u)) + SHA1_K3);\n"
-           << "        RND1_2(" << wbase(50) << ", " << wbase(50) << ");\n"
-           << "        RND1_2(lop3_xor3(" << wbase(51) << ", r14A, r16A) + SHA1_K3, lop3_xor3(" << wbase(51) << ", r14B, r16B) + SHA1_K3);\n"
-           << "        const u32 r18A = rotl32(tA, 18u), r18B = rotl32(tB, 18u);\n"
-           << "        RND1_2(lop3_xor3(" << wbase(52) << ", r8A, r18A) + SHA1_K3, lop3_xor3(" << wbase(52) << ", r8B, r18B) + SHA1_K3);\n"
-           << "        RND1_2((" << wbase(53) << " ^ lop3_xor3(r11A, r14A, rotl32(tA, 15u))) + SHA1_K3, (" << wbase(53) << " ^ lop3_xor3(r11B, r14B, rotl32(tB, 15u))) + SHA1_K3);\n"
-           << "        RND1_2(" << wbase(54) << ", " << wbase(54) << ");\n"
-           << "        RND1_2(lop3_xor3(" << wbase(55) << ", r12A, rotl32(tA, 19u)) + SHA1_K3, lop3_xor3(" << wbase(55) << ", r12B, rotl32(tB, 19u)) + SHA1_K3);\n"
-           << "        const u32 p12_16A = r12A ^ r16A, p12_16B = r12B ^ r16B;\n"
-           << "        RND1_2((" << wbase(56) << " ^ p12_16A) + SHA1_K3, (" << wbase(56) << " ^ p12_16B) + SHA1_K3);\n"
-           << "        RND1_2((lop3_xor3(" << wbase(57) << ", p12_16A, r18A) ^ lop3_xor3(rotl32(tA, 5u), r11A, rotl32(tA, 13u))) + SHA1_K3, (lop3_xor3(" << wbase(57) << ", p12_16B, r18B) ^ lop3_xor3(rotl32(tB, 5u), r11B, rotl32(tB, 13u))) + SHA1_K3);\n"
-           << "        const u32 r20A = rotl32(tA, 20u), r20B = rotl32(tB, 20u);\n"
-           << "        RND1_2((" << wbase(58) << " ^ r20A) + SHA1_K3, (" << wbase(58) << " ^ r20B) + SHA1_K3);\n"
-           << "        RND1_2(lop3_xor3(" << wbase(59) << ", r8A, r16A) + SHA1_K3, lop3_xor3(" << wbase(59) << ", r8B, r16B) + SHA1_K3);\n";
+        ss << "\n        // Rounds 60..75 (GF(2) direct schedule for Lane A; immediate XOR diff for Lane B)\n"
+           << "        const u32 p8_12A = r8A ^ r12A;\n";
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(" + wbase(44) + " ^ p8_12A)", 0x00001100u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "lop3_xor3(" + wbase(45) + ", p8_12A, lop3_xor3(r4A, r7A, r14A))", 0x00005190u);
+        ss << "        const u32 r16A = rotl32(tA, 16u);\n";
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(" + wbase(46) + " ^ r16A)", 0x00010000u);
+        ss << "        const u32 p46812A = p4_6A ^ p8_12A;\n";
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(" + wbase(47) + " ^ p46812A)", 0x00001150u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(" + wbase(48) + " ^ r8A)", 0x00000100u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "lop3_xor3(" + wbase(49) + ", p46812A, r7A ^ rotl32(tA, 17u))", 0x000211D0u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", wbase(50), 0u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "lop3_xor3(" + wbase(51) + ", r14A, r16A)", 0x00014000u);
+        ss << "        const u32 r18A = rotl32(tA, 18u);\n";
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "lop3_xor3(" + wbase(52) + ", r8A, r18A)", 0x00040100u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(" + wbase(53) + " ^ lop3_xor3(r11A, r14A, r15A))", 0x0000C800u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", wbase(54), 0u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "lop3_xor3(" + wbase(55) + ", r12A, rotl32(tA, 19u))", 0x00081000u);
+        ss << "        const u32 p12_16A = r12A ^ r16A;\n";
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(" + wbase(56) + " ^ p12_16A)", 0x00011000u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(lop3_xor3(" + wbase(57) + ", p12_16A, r18A) ^ lop3_xor3(r5A, r11A, r13A))", 0x00053820u);
+        ss << "        const u32 r20A = rotl32(tA, 20u);\n";
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(" + wbase(58) + " ^ r20A)", 0x00100000u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "lop3_xor3(" + wbase(59) + ", r8A, r16A)", 0x00010100u);
     };
     auto emit_chunk0_r76_79 = [&]() {
-        ss << "        RND1_2((" << wbase(60) << " ^ lop3_xor3(r6A, r12A, r14A)) + SHA1_K3, (" << wbase(60) << " ^ lop3_xor3(r6B, r12B, r14B)) + SHA1_K3);\n"
-           << "        RND1_2(lop3_xor3(" << wbase(61) << ", p8_12A, lop3_xor3(r16A, r7A, rotl32(tA, 21u))) + SHA1_K3, lop3_xor3(" << wbase(61) << ", p8_12B, lop3_xor3(r16B, r7B, rotl32(tB, 21u))) + SHA1_K3);\n"
-           << "        RND1_2(" << wbase(62) << ", " << wbase(62) << ");\n"
-           << "        RND1_2((lop3_xor3(" << wbase(63) << ", r7A, r8A) ^ lop3_xor3(rotl32(tA, 15u), r18A, r20A)) + SHA1_K3, (lop3_xor3(" << wbase(63) << ", r7B, r8B) ^ lop3_xor3(rotl32(tB, 15u), r18B, r20B)) + SHA1_K3);\n";
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(" + wbase(60) + " ^ lop3_xor3(r6A, r12A, r14A))", 0x00005040u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "lop3_xor3(" + wbase(61) + ", p8_12A, lop3_xor3(r16A, r7A, rotl32(tA, 21u)))", 0x00211180u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", wbase(62), 0u);
+        emit_gf2_rnd("RND1_2", "SHA1_K3", "(lop3_xor3(" + wbase(63) + ", r7A, r8A) ^ lop3_xor3(r15A, r18A, r20A))", 0x00148180u);
     };
 
     if (n_extra == 0) {
@@ -4204,7 +4232,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 
     if (vulkan) {
         // Close the pure 32-bit grid-stride loop: guard the increment against u32 wraparound.
-        ss << "        if (offA > 0xFFFFFFFFu - step) break;\n        offA += step;\n";
+        ss << "        if (pairA > 0xFFFFFFFFu - step) break;\n        pairA += step;\n";
     }
     ss << "    }\n}\n";
     return metal ? rewrite_metal_unroll(ss.str()) : ss.str();
