@@ -210,6 +210,7 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
         }
     };
 
+    std::string first_log;
     std::string last_log;
     for (const auto &cand : candidates) {
         ProgGuard pg;
@@ -226,7 +227,9 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
             if (nvrtcGetProgramLogSize(pg.prog, &log_size) == NVRTC_SUCCESS && log_size > 1) {
                 std::vector<char> log(log_size);
                 nvrtcGetProgramLog(pg.prog, log.data());
-                last_log = log.data();
+                last_log = cand.flag + ": " + std::string(log.data());
+                if (first_log.empty())
+                    first_log = last_log;
             }
             continue;
         }
@@ -255,6 +258,8 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
         if (load_res != CUDA_SUCCESS) {
             last_log = std::string("cuModuleLoadData failed for ") + cand.flag + ": " +
                        cuGetErrorName_wrapper(load_res);
+            if (first_log.empty())
+                first_log = last_log;
             continue;
         }
         CUresult fn_res = cuModuleGetFunction(&ck.func, ck.module, kernel_name);
@@ -284,7 +289,7 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
     }
 
     throw std::runtime_error("NVRTC compilation failed for GPU sm_" + std::to_string(dev_cc) +
-                             ":\n" + last_log);
+                             ":\n" + (first_log.empty() ? last_log : first_log));
 }
 
 void CudaDeviceRunner::ensure_kernel_compiled(u32 n_chunk) {

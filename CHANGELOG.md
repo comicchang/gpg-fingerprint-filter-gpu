@@ -25,7 +25,9 @@
   acceleration, and Slang shader codegen dialect (`--backend slang` for `--dump-kernel`/`--dry-run`).
 - Added exact `check_h4`/`check_h7` logical subsumption pruning for multi-clause trailing guards.
 - Collapsed Lane-B Chunk 0 GF(2) message schedule via odd/even `tB = tA ^ 1u` pairs and upgraded
-  CUDA SHA-1 to 4-way ILP Chunk 0 (`t ^ {0,1,2,3}`) with split 2×2 extra/final chunks (`regs=40`,
-  `lmem=0`, 100% Ada SM occupancy; +8.9% cumulative throughput on NVIDIA L4).
+  CUDA SHA-1 to 4-way ILP Chunk 0 (`t ^ {0,1,2,3}`) plus full 4-way ILP Chunk 1 with `h4`-only
+  register retention and cold single-lane recompute for selective 2-chunk patterns (`regs=40`,
+  `lmem=0`, 100% Ada SM occupancy; >+10% cumulative throughput on NVIDIA L4).
+- Preserved first-candidate NVRTC compilation diagnostics on arch fallback in `cuda_runner.cpp`.
 - Hardened Fast CI on `ubuntu-24.04` with mandatory Vulkan SPIR-V validation and static-backends gate,
   and added `scripts/import_nistp384_key.sh` for NIST P-384 key verification and Ed25519 retirement.

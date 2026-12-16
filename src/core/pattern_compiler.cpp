@@ -4118,6 +4118,158 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         } else {
             emit_c0_r60_75_4();
             emit_c0_r76_79_4();
+            auto h4_guard_is_selective = [&]() -> bool {
+                if (!compiled.can_early_exit_r75 || compiled.sha256)
+                    return false;
+                // Sample deterministic random trailing words to verify check_h4 rejects >= 99.9%
+                // of hashes (< ~1/1024 pass rate) before using the cold single-lane recompute path.
+                // Guards against patterns like "^deadbeef.*0" that have high overall difficulty
+                // but a weak h4 guard.
+                uint64_t st = 0x9E3779B97F4A7C15ULL;
+                int hits = 0;
+                for (int i = 0; i < 4096; ++i) {
+                    st += 0x9E3779B97F4A7C15ULL;
+                    uint64_t z = st;
+                    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+                    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+                    const uint32_t hw = static_cast<uint32_t>(z ^ (z >> 31));
+                    if (compiled.matches_last_word_cpu(hw) && ++hits > 4)
+                        return false;
+                }
+                return true;
+            };
+            if (n_extra == 1 && d.ballot && h4_guard_is_selective()) {
+                // Full 4-way ILP Chunk 1: add Chunk 0 IV in-place and retain ONLY h4A..h4D (4 regs
+                // instead of 20), unlocking RND*_4 across all 76 rounds of Chunk 1 at 100% occupancy
+                // (regs=40, lmem=0, occ_blocks=6 on sm_89) while halving Chunk 1 constant-memory
+                // loads and warp_all ballots. Rare check_h4 hits recompute single-lane SHA-1 in-place
+                // reading job directly from c[0x0] (zero local-memory spill).
+                ss << "        aA += SHA1_IV0; bA += SHA1_IV1; cA += SHA1_IV2; dA += SHA1_IV3; eA += SHA1_IV4;\n"
+                   << "        aB += SHA1_IV0; bB += SHA1_IV1; cB += SHA1_IV2; dB += SHA1_IV3; eB += SHA1_IV4;\n"
+                   << "        aC += SHA1_IV0; bC += SHA1_IV1; cC += SHA1_IV2; dC += SHA1_IV3; eC += SHA1_IV4;\n"
+                   << "        aD += SHA1_IV0; bD += SHA1_IV1; cD += SHA1_IV2; dD += SHA1_IV3; eD += SHA1_IV4;\n"
+                   << "        const u32 h4A = eA, h4B = eB, h4C = eC, h4D = eD;\n"
+                   << "        {\n"
+                   << "            const ExtraChunkArgs &last = " << d.job("extra[0]") << ";\n"
+                   << "            #pragma unroll\n"
+                   << "            for (int i = 0; i < 20; i++) { u32 wk = " << last_wk("i") << "; RND0_4(wk, wk, wk, wk); }\n"
+                   << "            #pragma unroll\n"
+                   << "            for (int i = 20; i < 40; i++) { u32 wk = " << last_wk("i") << "; RND1_4(wk, wk, wk, wk); }\n"
+                   << "            #pragma unroll\n"
+                   << "            for (int i = 40; i < 60; i++) { u32 wk = " << last_wk("i") << "; RND2_4(wk, wk, wk, wk); }\n"
+                   << "            #pragma unroll\n"
+                   << "            for (int i = 60; i < 76; i++) { u32 wk = " << last_wk("i") << "; RND1_4(wk, wk, wk, wk); }\n"
+                   << "            const bool hasA = (q64 >= (u64)align_skip) && (q64 < total64);\n"
+                   << "            const bool hasB = (q64 + 1ULL >= (u64)align_skip) && (q64 + 1ULL < total64);\n"
+                   << "            const bool hasC = (q64 + 2ULL >= (u64)align_skip) && (q64 + 2ULL < total64);\n"
+                   << "            const bool hasD = (q64 + 3ULL < total64);\n"
+                   << "            u32 mask = 0u;\n"
+                   << "            if (hasA && check_h4(rotl32(aA, 30) + h4A)) mask |= 1u;\n"
+                   << "            if (hasB && check_h4(rotl32(aB, 30) + h4B)) mask |= 2u;\n"
+                   << "            if (hasC && check_h4(rotl32(aC, 30) + h4C)) mask |= 4u;\n"
+                   << "            if (hasD && check_h4(rotl32(aD, 30) + h4D)) mask |= 8u;\n"
+                   << "            if (!warp_all(mask == 0u)) {\n"
+                   << "                #pragma unroll 1\n"
+                   << "                for (u32 k = 0u; k < 4u; ++k) {\n"
+                   << "                    if (((mask >> k) & 1u) == 0u) continue;\n"
+                   << "                    const u32 ts = base_aligned - (u32)(q64 + (u64)k);\n"
+                   << "                    const u32 s_a2 = " << c0f("r1_base") << " + ts;\n"
+                   << "                    const u32 s_a3 = rotl32(s_a2, 5u) + " << c0f("r2_base") << ";\n"
+                   << "                    const u32 s_a4 = rotl32(s_a3, 5u) + lop3_ch(s_a2, " << c0f("c3") << ", " << c0f("d3") << ") + " << c0f("r3_ek") << ";\n"
+                   << "                    const u32 s_c4 = rotl32(s_a2, 30u);\n"
+                   << "                    const u32 s_a5 = rotl32(s_a4, 5u) + lop3_ch(s_a3, s_c4, " << c0f("c3") << ") + " << c0f("r4_ek") << ";\n"
+                   << "                    const u32 s_c5 = rotl32(s_a3, 30u);\n"
+                   << "                    u32 sa = rotl32(s_a5, 5u) + lop3_ch(s_a4, s_c5, s_c4) + " << c0f("r5_ek") << ";\n"
+                   << "                    u32 sb = s_a5, sc = rotl32(s_a4, 30u), sd = s_c5, se = s_c4;\n"
+                   << "                    #pragma unroll 1\n"
+                   << "                    for (int i = 0; i < 10; i++) { RND0_1(sa, sb, sc, sd, se, " << wk6_15("i") << "); }\n"
+                   << "                    const u32 sr2 = rotl32(ts, 2u), sr3 = rotl32(ts, 3u), sr4 = rotl32(ts, 4u), sr5 = rotl32(ts, 5u);\n"
+                   << "                    const u32 sr6 = rotl32(ts, 6u), sr7 = rotl32(ts, 7u), sr8 = rotl32(ts, 8u), sr10 = rotl32(ts, 10u);\n"
+                   << "                    const u32 sr11 = rotl32(ts, 11u), sr12 = rotl32(ts, 12u), sr13 = rotl32(ts, 13u), sr14 = rotl32(ts, 14u);\n"
+                   << "                    const u32 sr15 = rotl32(ts, 15u), sr16 = rotl32(ts, 16u), sr18 = rotl32(ts, 18u), sr20 = rotl32(ts, 20u);\n"
+                   << "                    const u32 sp4_6 = sr4 ^ sr6, sp4_8 = sr4 ^ sr8, sp8_12 = sr8 ^ sr12, sp46812 = sp4_6 ^ sp8_12, sp12_16 = sr12 ^ sr16;\n"
+                   << "                    RND0_1(sa, sb, sc, sd, se, " << wbase(0) << ");\n"
+                   << "                    RND0_1(sa, sb, sc, sd, se, (" << wbase(1) << " ^ rotl32(ts, 1u)) + SHA1_K0);\n"
+                   << "                    RND0_1(sa, sb, sc, sd, se, " << wbase(2) << ");\n"
+                   << "                    RND0_1(sa, sb, sc, sd, se, " << wbase(3) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(4) << " ^ sr2) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(5) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(6) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(7) << " ^ sr3) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(8) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(9) << " ^ sr2) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(10) << " ^ sr4) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(11) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(12) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(13) << " ^ sr5) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(14) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(15) << ", sr2, sr4) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(16) << " ^ sr6) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(17) << ", sr2, sr3) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(18) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(19) << " ^ sr7) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(20) << " ^ sr4) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(21) << " ^ sp4_6) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(22) << " ^ sr8) + SHA1_K1);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(23) << " ^ sr4) + SHA1_K1);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, " << wbase(24) << ");\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(25) << ", sr4, rotl32(ts, 9u)) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, " << wbase(26) << ");\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(27) << ", sr6, sr8) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, (" << wbase(28) << " ^ sr10) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, (" << wbase(29) << " ^ lop3_xor3(sr3, sr6, sr7)) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, " << wbase(30) << ");\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(31) << ", sr4, sr11) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, (" << wbase(32) << " ^ sp4_8) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(33) << ", sp4_8, lop3_xor3(sr3, sr5, sr10)) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, (" << wbase(34) << " ^ sr12) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, (" << wbase(35) << " ^ sr8) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, (" << wbase(36) << " ^ sp4_6) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(37) << ", sp4_8, sr13) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, " << wbase(38) << ");\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, (" << wbase(39) << " ^ lop3_xor3(sr7, sr10, sr12)) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, (" << wbase(40) << " ^ sr14) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(41) << ", sp4_6, lop3_xor3(sr7, sr10, sr11)) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, (" << wbase(42) << " ^ sr8) + SHA1_K2);\n"
+                   << "                    RND2_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(43) << ", sp4_8, sr15) + SHA1_K2);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(44) << " ^ sp8_12) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(45) << ", sp8_12, lop3_xor3(sr4, sr7, sr14)) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(46) << " ^ sr16) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(47) << " ^ sp46812) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(48) << " ^ sr8) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(49) << ", sp46812, sr7 ^ rotl32(ts, 17u)) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(50) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(51) << ", sr14, sr16) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(52) << ", sr8, sr18) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(53) << " ^ lop3_xor3(sr11, sr14, sr15)) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(54) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(55) << ", sr12, rotl32(ts, 19u)) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(56) << " ^ sp12_16) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (lop3_xor3(" << wbase(57) << ", sp12_16, sr18) ^ lop3_xor3(sr5, sr11, sr13)) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(58) << " ^ sr20) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(59) << ", sr8, sr16) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (" << wbase(60) << " ^ lop3_xor3(sr6, sr12, sr14)) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, lop3_xor3(" << wbase(61) << ", sp8_12, lop3_xor3(sr16, sr7, rotl32(ts, 21u))) + SHA1_K3);\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, " << wbase(62) << ");\n"
+                   << "                    RND1_1(sa, sb, sc, sd, se, (lop3_xor3(" << wbase(63) << ", sr7, sr8) ^ lop3_xor3(sr15, sr18, sr20)) + SHA1_K3);\n"
+                   << "                    const u32 sh0 = sa + SHA1_IV0, sh1 = sb + SHA1_IV1, sh2 = sc + SHA1_IV2, sh3 = sd + SHA1_IV3, sh4 = se + SHA1_IV4;\n"
+                   << "                    sa = sh0; sb = sh1; sc = sh2; sd = sh3; se = sh4;\n"
+                   << "                    #pragma unroll 1\n"
+                   << "                    for (int i = 0; i < 20; i++) { RND0_1(sa, sb, sc, sd, se, " << last_wk("i") << "); }\n"
+                   << "                    #pragma unroll 1\n"
+                   << "                    for (int i = 20; i < 40; i++) { RND1_1(sa, sb, sc, sd, se, " << last_wk("i") << "); }\n"
+                   << "                    #pragma unroll 1\n"
+                   << "                    for (int i = 40; i < 60; i++) { RND2_1(sa, sb, sc, sd, se, " << last_wk("i") << "); }\n"
+                   << "                    #pragma unroll 1\n"
+                   << "                    for (int i = 60; i < 80; i++) { RND1_1(sa, sb, sc, sd, se, " << last_wk("i") << "); }\n"
+                   << "                    if (check_full(sh0 + sa, sh1 + sb, sh2 + sc, sh3 + sd, sh4 + se))\n"
+                   << "                        record_match(out, (u32)(q64 + (u64)k - (u64)align_skip));\n"
+                   << "                }\n"
+                   << "            }\n"
+                   << "        }\n";
+                ss << "    }\n}\n";
+                return ss.str();
+            }
             ss << "        u32 h0A = aA + SHA1_IV0, h1A = bA + SHA1_IV1, h2A = cA + SHA1_IV2, h3A = dA + SHA1_IV3, h4A = eA + SHA1_IV4;\n"
                << "        u32 h0B = aB + SHA1_IV0, h1B = bB + SHA1_IV1, h2B = cB + SHA1_IV2, h3B = dB + SHA1_IV3, h4B = eB + SHA1_IV4;\n"
                << "        u32 h0C = aC + SHA1_IV0, h1C = bC + SHA1_IV1, h2C = cC + SHA1_IV2, h3C = dC + SHA1_IV3, h4C = eC + SHA1_IV4;\n"

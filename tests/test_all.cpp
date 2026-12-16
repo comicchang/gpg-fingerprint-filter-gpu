@@ -652,6 +652,7 @@ void test_generated_cuda_kernel_on_cpu() {
         {"ed25519_distinct", "ed25519", "xxyy|@pal(4)", true, 4097},
         {"ed25519_prefix",   "ed25519", "^[a-f]{3}|^00", false, 4095},
         {"cv25519_2chunk",   "cv25519", "x{3}|ab.|[a-f]{3}|@asc(3)", false, 4099},
+        {"nistp384_2chunk_full4way", "nistp384", "x{4}", false, 65539},
         {"p512_3chunk",      "p512",    "x{3}|(xy){2}|[0-9]{3}", false, 4099},
         {"p512ecdh_3chunk",  "p512ecdh","x{3}|ab.|@pal(4)", false, 4099},
         {"bp384ecdh_3chunk", "brainpool-p384-ecdh", "x{3}|@asc(3)", false, 4099},
@@ -675,6 +676,14 @@ void test_generated_cuda_kernel_on_cpu() {
         std::string ksrc = generate_fused_cuda_kernel(chunks, pat);
         check(ksrc == generate_fused_kernel(GpuBackendKind::Cuda, chunks, pat),
               tc.name + " generate_fused_cuda_kernel wrapper == generate_fused_kernel(Cuda)");
+        if (tc.name == "nistp384_2chunk_full4way") {
+            check(has_substr(ksrc, "const u32 h4A = eA, h4B = eB, h4C = eC, h4D = eD;"),
+                  "selective 2-chunk pattern activates full 4-way Chunk 1 cold-recompute path");
+            const CompiledPattern weak_h4 = compile_pattern_spec("^deadbeef*0", {false, false});
+            const std::string weak_src = generate_fused_cuda_kernel(2, weak_h4);
+            check(!has_substr(weak_src, "const u32 h4A = eA, h4B = eB, h4C = eC, h4D = eD;"),
+                  "weak h4 guard falls back to split 2x2 Chunk 1 instead of cold recompute");
+        }
 
         // Alternate even and odd base_time so both align_skip=1 and align_skip=0 paths in the
         // tB = tA ^ 1u GF(2) differential schedule (plus low-half timestamp rollover) are verified.
