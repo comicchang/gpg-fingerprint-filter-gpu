@@ -2356,7 +2356,8 @@ int main() {
         }
         const char *cxx_env = std::getenv("CXX");
         const std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
-        check(std::system((cxx + " -std=c++17 -O2 -Wall -Wextra -Werror " + cpp_p + " -o " + bin_p).c_str()) == 0,
+        check(std::system((cxx + " -std=c++17 -O2 -Wall -Wextra -Wno-unknown-pragmas -Werror " +
+                           cpp_p + " -o " + bin_p).c_str()) == 0,
               "compile CUDA sha256_vanity_fused (ssh_rsa) on CPU shim");
         FILE *pipe = popen(bin_p.c_str(), "r");
         check(pipe != nullptr, "run CUDA sha256_vanity_fused (ssh_rsa) harness");
