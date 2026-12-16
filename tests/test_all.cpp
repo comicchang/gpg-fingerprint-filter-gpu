@@ -678,7 +678,7 @@ void test_generated_cuda_kernel_on_cpu() {
 
         // Alternate even and odd base_time so both align_skip=1 and align_skip=0 paths in the
         // tB = tA ^ 1u GF(2) differential schedule (plus low-half timestamp rollover) are verified.
-        const uint32_t base_time = (ci & 1u) ? 0x65010009u : 0x65010008u;
+        const uint32_t base_time = 0x65010008u + static_cast<uint32_t>(ci & 3u);
         const std::vector<uint32_t> expected_offsets =
             expected_offsets_for(key, fpr_pkt, sha256, pat, base_time, tc.n_offsets);
         check(!expected_offsets.empty(), tc.name + " should have >= 1 expected hit in test window");

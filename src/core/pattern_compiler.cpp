@@ -1909,6 +1909,36 @@ static std::string sha1_round_macros(const char *do_tail) {
          "    u32 _tB = rotl32(aB, 5) + lop3_maj(bB, cB, dB) + eB + (wkB); \\\n"
          "    eA = dA; dA = cA; cA = rotl32(bA, 30); bA = aA; aA = _tA; \\\n"
          "    eB = dB; dB = cB; cB = rotl32(bB, 30); bB = aB; aB = _tB; \\\n"
+         "} " << do_tail << "\n\n"
+         "#define RND0_4(wkA, wkB, wkC, wkD) do { \\\n"
+         "    u32 _tA = rotl32(aA, 5) + lop3_ch(bA, cA, dA) + eA + (wkA); \\\n"
+         "    u32 _tB = rotl32(aB, 5) + lop3_ch(bB, cB, dB) + eB + (wkB); \\\n"
+         "    u32 _tC = rotl32(aC, 5) + lop3_ch(bC, cC, dC) + eC + (wkC); \\\n"
+         "    u32 _tD = rotl32(aD, 5) + lop3_ch(bD, cD, dD) + eD + (wkD); \\\n"
+         "    eA = dA; dA = cA; cA = rotl32(bA, 30); bA = aA; aA = _tA; \\\n"
+         "    eB = dB; dB = cB; cB = rotl32(bB, 30); bB = aB; aB = _tB; \\\n"
+         "    eC = dC; dC = cC; cC = rotl32(bC, 30); bC = aC; aC = _tC; \\\n"
+         "    eD = dD; dD = cD; cD = rotl32(bD, 30); bD = aD; aD = _tD; \\\n"
+         "} " << do_tail << "\n\n"
+         "#define RND1_4(wkA, wkB, wkC, wkD) do { \\\n"
+         "    u32 _tA = rotl32(aA, 5) + lop3_xor3(bA, cA, dA) + eA + (wkA); \\\n"
+         "    u32 _tB = rotl32(aB, 5) + lop3_xor3(bB, cB, dB) + eB + (wkB); \\\n"
+         "    u32 _tC = rotl32(aC, 5) + lop3_xor3(bC, cC, dC) + eC + (wkC); \\\n"
+         "    u32 _tD = rotl32(aD, 5) + lop3_xor3(bD, cD, dD) + eD + (wkD); \\\n"
+         "    eA = dA; dA = cA; cA = rotl32(bA, 30); bA = aA; aA = _tA; \\\n"
+         "    eB = dB; dB = cB; cB = rotl32(bB, 30); bB = aB; aB = _tB; \\\n"
+         "    eC = dC; dC = cC; cC = rotl32(bC, 30); bC = aC; aC = _tC; \\\n"
+         "    eD = dD; dD = cD; cD = rotl32(bD, 30); bD = aD; aD = _tD; \\\n"
+         "} " << do_tail << "\n\n"
+         "#define RND2_4(wkA, wkB, wkC, wkD) do { \\\n"
+         "    u32 _tA = rotl32(aA, 5) + lop3_maj(bA, cA, dA) + eA + (wkA); \\\n"
+         "    u32 _tB = rotl32(aB, 5) + lop3_maj(bB, cB, dB) + eB + (wkB); \\\n"
+         "    u32 _tC = rotl32(aC, 5) + lop3_maj(bC, cC, dC) + eC + (wkC); \\\n"
+         "    u32 _tD = rotl32(aD, 5) + lop3_maj(bD, cD, dD) + eD + (wkD); \\\n"
+         "    eA = dA; dA = cA; cA = rotl32(bA, 30); bA = aA; aA = _tA; \\\n"
+         "    eB = dB; dB = cB; cB = rotl32(bB, 30); bB = aB; aB = _tB; \\\n"
+         "    eC = dC; dC = cC; cC = rotl32(bC, 30); bC = aC; aC = _tC; \\\n"
+         "    eD = dD; dD = cD; cD = rotl32(bD, 30); bD = aD; aD = _tD; \\\n"
          "} " << do_tail << "\n";
     return m.str();
 }
@@ -3910,6 +3940,262 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
               "    // warp/SIMD group stay converged on the final iteration (required for warp-wide\n"
               "    // __all_sync / simd_all).\n";
     }
+    if (d.kind == GpuBackendKind::Cuda) {
+        // Experimental 4-way ILP Chunk 0 (t ^ {0,1,2,3}) + split 2x2 extra/final chunks.
+        // Amortizes Lane-A's GF(2) schedule over 4 hashes while keeping Chunk 1 register pressure low.
+        ss << "\n    const u32 align_skip   = (3u - (base_time & 3u)) & 3u;\n"
+           << "    const u32 base_aligned = base_time | 3u;\n"
+           << "    const u64 total64      = (u64)total_offsets + (u64)align_skip;\n"
+           << "    const u64 loop_end     = (total64 + 127ULL) & ~127ULL;\n"
+           << "    const u64 step         = (u64)stride * 4ULL;\n"
+           << "    for (u64 q64 = (u64)tid * 4ULL; q64 < loop_end; q64 += step) {\n"
+           << "        const u32 tA = (q64 < total64) ? (base_aligned - (u32)q64) : base_aligned;\n"
+           << "\n        // --- Chunk 0 (4-way ILP: tA, tA^1, tA^2, tA^3) ---\n"
+           << "        const u32 a2A = " << c0f("r1_base") << " + tA, a2B = a2A - 1u, a2C = a2A - 2u, a2D = a2A - 3u;\n"
+           << "        const u32 a3A = rotl32(a2A, 5u) + " << c0f("r2_base") << ";\n"
+           << "        const u32 a3B = rotl32(a2B, 5u) + " << c0f("r2_base") << ";\n"
+           << "        const u32 a3C = rotl32(a2C, 5u) + " << c0f("r2_base") << ";\n"
+           << "        const u32 a3D = rotl32(a2D, 5u) + " << c0f("r2_base") << ";\n"
+           << "        const u32 a4A = rotl32(a3A, 5u) + lop3_ch(a2A, " << c0f("c3") << ", " << c0f("d3") << ") + " << c0f("r3_ek") << ";\n"
+           << "        const u32 a4B = rotl32(a3B, 5u) + lop3_ch(a2B, " << c0f("c3") << ", " << c0f("d3") << ") + " << c0f("r3_ek") << ";\n"
+           << "        const u32 a4C = rotl32(a3C, 5u) + lop3_ch(a2C, " << c0f("c3") << ", " << c0f("d3") << ") + " << c0f("r3_ek") << ";\n"
+           << "        const u32 a4D = rotl32(a3D, 5u) + lop3_ch(a2D, " << c0f("c3") << ", " << c0f("d3") << ") + " << c0f("r3_ek") << ";\n"
+           << "        const u32 c4A = rotl32(a2A, 30u), c4B = rotl32(a2B, 30u), c4C = rotl32(a2C, 30u), c4D = rotl32(a2D, 30u);\n"
+           << "        const u32 a5A = rotl32(a4A, 5u) + lop3_ch(a3A, c4A, " << c0f("c3") << ") + " << c0f("r4_ek") << ";\n"
+           << "        const u32 a5B = rotl32(a4B, 5u) + lop3_ch(a3B, c4B, " << c0f("c3") << ") + " << c0f("r4_ek") << ";\n"
+           << "        const u32 a5C = rotl32(a4C, 5u) + lop3_ch(a3C, c4C, " << c0f("c3") << ") + " << c0f("r4_ek") << ";\n"
+           << "        const u32 a5D = rotl32(a4D, 5u) + lop3_ch(a3D, c4D, " << c0f("c3") << ") + " << c0f("r4_ek") << ";\n"
+           << "        const u32 c5A = rotl32(a3A, 30u), c5B = rotl32(a3B, 30u), c5C = rotl32(a3C, 30u), c5D = rotl32(a3D, 30u);\n"
+           << "        u32 aA = rotl32(a5A, 5u) + lop3_ch(a4A, c5A, c4A) + " << c0f("r5_ek") << ";\n"
+           << "        u32 aB = rotl32(a5B, 5u) + lop3_ch(a4B, c5B, c4B) + " << c0f("r5_ek") << ";\n"
+           << "        u32 aC = rotl32(a5C, 5u) + lop3_ch(a4C, c5C, c4C) + " << c0f("r5_ek") << ";\n"
+           << "        u32 aD = rotl32(a5D, 5u) + lop3_ch(a4D, c5D, c4D) + " << c0f("r5_ek") << ";\n"
+           << "        u32 bA = a5A, cA = rotl32(a4A, 30u), dA = c5A, eA = c4A;\n"
+           << "        u32 bB = a5B, cB = rotl32(a4B, 30u), dB = c5B, eB = c4B;\n"
+           << "        u32 bC = a5C, cC = rotl32(a4C, 30u), dC = c5C, eC = c4C;\n"
+           << "        u32 bD = a5D, cD = rotl32(a4D, 30u), dD = c5D, eD = c4D;\n"
+           << "        #pragma unroll\n"
+           << "        for (int i = 0; i < 10; i++) {\n"
+           << "            u32 wk = " << wk6_15("i") << ";\n"
+           << "            RND0_4(wk, wk, wk, wk);\n"
+           << "        }\n";
+
+        auto emit_gf2_rnd4 = [&](const char *macro, const char *kconst, const std::string &wA_expr,
+                                 uint32_t d1) {
+            if (d1 == 0u) {
+                ss << "        " << macro << "(" << wA_expr << ", " << wA_expr << ", "
+                   << wA_expr << ", " << wA_expr << ");\n";
+            } else {
+                const uint32_t d2 = (d1 << 1) | (d1 >> 31);
+                const uint32_t d3 = d1 ^ d2;
+                ss << "        { const u32 _wA = " << wA_expr << "; " << macro
+                   << "(_wA + " << kconst
+                   << ", (_wA ^ " << hex32(d1) << ") + " << kconst
+                   << ", (_wA ^ " << hex32(d2) << ") + " << kconst
+                   << ", (_wA ^ " << hex32(d3) << ") + " << kconst << "); }\n";
+            }
+        };
+
+        emit_gf2_rnd4("RND0_4", "SHA1_K0", wbase(0), 0u);
+        emit_gf2_rnd4("RND0_4", "SHA1_K0", "(" + wbase(1) + " ^ rotl32(tA, 1u))", 0x00000002u);
+        emit_gf2_rnd4("RND0_4", "SHA1_K0", wbase(2), 0u);
+        emit_gf2_rnd4("RND0_4", "SHA1_K0", wbase(3), 0u);
+        ss << "        const u32 r2A = rotl32(tA, 2u);\n";
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(4) + " ^ r2A)", 0x00000004u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", wbase(5), 0u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", wbase(6), 0u);
+        ss << "        const u32 r3A = rotl32(tA, 3u);\n";
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(7) + " ^ r3A)", 0x00000008u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", wbase(8), 0u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(9) + " ^ r2A)", 0x00000004u);
+        ss << "        const u32 r4A = rotl32(tA, 4u);\n";
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(10) + " ^ r4A)", 0x00000010u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", wbase(11), 0u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", wbase(12), 0u);
+        ss << "        const u32 r5A = rotl32(tA, 5u);\n";
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(13) + " ^ r5A)", 0x00000020u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", wbase(14), 0u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "lop3_xor3(" + wbase(15) + ", r2A, r4A)", 0x00000014u);
+        ss << "        const u32 r6A = rotl32(tA, 6u);\n";
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(16) + " ^ r6A)", 0x00000040u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "lop3_xor3(" + wbase(17) + ", r2A, r3A)", 0x0000000Cu);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", wbase(18), 0u);
+        ss << "        const u32 r7A = rotl32(tA, 7u);\n";
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(19) + " ^ r7A)", 0x00000080u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(20) + " ^ r4A)", 0x00000010u);
+        ss << "        const u32 p4_6A = r4A ^ r6A;\n";
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(21) + " ^ p4_6A)", 0x00000050u);
+        ss << "        const u32 r8A = rotl32(tA, 8u);\n";
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(22) + " ^ r8A)", 0x00000100u);
+        emit_gf2_rnd4("RND1_4", "SHA1_K1", "(" + wbase(23) + " ^ r4A)", 0x00000010u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", wbase(24), 0u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "lop3_xor3(" + wbase(25) + ", r4A, rotl32(tA, 9u))", 0x00000210u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", wbase(26), 0u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "lop3_xor3(" + wbase(27) + ", r6A, r8A)", 0x00000140u);
+        ss << "        const u32 r10A = rotl32(tA, 10u);\n";
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "(" + wbase(28) + " ^ r10A)", 0x00000400u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "(" + wbase(29) + " ^ lop3_xor3(r3A, r6A, r7A))", 0x000000C8u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", wbase(30), 0u);
+        ss << "        const u32 r11A = rotl32(tA, 11u);\n";
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "lop3_xor3(" + wbase(31) + ", r4A, r11A)", 0x00000810u);
+        ss << "        const u32 p4_8A = r4A ^ r8A;\n";
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "(" + wbase(32) + " ^ p4_8A)", 0x00000110u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "lop3_xor3(" + wbase(33) + ", p4_8A, lop3_xor3(r3A, r5A, r10A))", 0x00000538u);
+        ss << "        const u32 r12A = rotl32(tA, 12u);\n";
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "(" + wbase(34) + " ^ r12A)", 0x00001000u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "(" + wbase(35) + " ^ r8A)", 0x00000100u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "(" + wbase(36) + " ^ p4_6A)", 0x00000050u);
+        ss << "        const u32 r13A = rotl32(tA, 13u);\n";
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "lop3_xor3(" + wbase(37) + ", p4_8A, r13A)", 0x00002110u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", wbase(38), 0u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "(" + wbase(39) + " ^ lop3_xor3(r7A, r10A, r12A))", 0x00001480u);
+        ss << "        const u32 r14A = rotl32(tA, 14u);\n";
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "(" + wbase(40) + " ^ r14A)", 0x00004000u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "lop3_xor3(" + wbase(41) + ", p4_6A, lop3_xor3(r7A, r10A, r11A))", 0x00000CD0u);
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "(" + wbase(42) + " ^ r8A)", 0x00000100u);
+        ss << "        const u32 r15A = rotl32(tA, 15u);\n";
+        emit_gf2_rnd4("RND2_4", "SHA1_K2", "lop3_xor3(" + wbase(43) + ", p4_8A, r15A)", 0x00008110u);
+
+        auto emit_c0_r60_75_4 = [&]() {
+            ss << "        const u32 p8_12A = r8A ^ r12A;\n";
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(" + wbase(44) + " ^ p8_12A)", 0x00001100u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "lop3_xor3(" + wbase(45) + ", p8_12A, lop3_xor3(r4A, r7A, r14A))", 0x00005190u);
+            ss << "        const u32 r16A = rotl32(tA, 16u);\n";
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(" + wbase(46) + " ^ r16A)", 0x00010000u);
+            ss << "        const u32 p46812A = p4_6A ^ p8_12A;\n";
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(" + wbase(47) + " ^ p46812A)", 0x00001150u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(" + wbase(48) + " ^ r8A)", 0x00000100u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "lop3_xor3(" + wbase(49) + ", p46812A, r7A ^ rotl32(tA, 17u))", 0x000211D0u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", wbase(50), 0u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "lop3_xor3(" + wbase(51) + ", r14A, r16A)", 0x00014000u);
+            ss << "        const u32 r18A = rotl32(tA, 18u);\n";
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "lop3_xor3(" + wbase(52) + ", r8A, r18A)", 0x00040100u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(" + wbase(53) + " ^ lop3_xor3(r11A, r14A, r15A))", 0x0000C800u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", wbase(54), 0u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "lop3_xor3(" + wbase(55) + ", r12A, rotl32(tA, 19u))", 0x00081000u);
+            ss << "        const u32 p12_16A = r12A ^ r16A;\n";
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(" + wbase(56) + " ^ p12_16A)", 0x00011000u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(lop3_xor3(" + wbase(57) + ", p12_16A, r18A) ^ lop3_xor3(r5A, r11A, r13A))", 0x00053820u);
+            ss << "        const u32 r20A = rotl32(tA, 20u);\n";
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(" + wbase(58) + " ^ r20A)", 0x00100000u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "lop3_xor3(" + wbase(59) + ", r8A, r16A)", 0x00010100u);
+        };
+        auto emit_c0_r76_79_4 = [&]() {
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(" + wbase(60) + " ^ lop3_xor3(r6A, r12A, r14A))", 0x00005040u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "lop3_xor3(" + wbase(61) + ", p8_12A, lop3_xor3(r16A, r7A, rotl32(tA, 21u)))", 0x00211180u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", wbase(62), 0u);
+            emit_gf2_rnd4("RND1_4", "SHA1_K3", "(lop3_xor3(" + wbase(63) + ", r7A, r8A) ^ lop3_xor3(r15A, r18A, r20A))", 0x00148180u);
+        };
+
+        if (n_extra == 0) {
+            emit_c0_r60_75_4();
+            if (compiled.can_early_exit_r75 && d.ballot) {
+                ss << "        const bool hasA = (q64 >= (u64)align_skip) && (q64 < total64);\n"
+                   << "        const bool hasB = (q64 + 1ULL >= (u64)align_skip) && (q64 + 1ULL < total64);\n"
+                   << "        const bool hasC = (q64 + 2ULL >= (u64)align_skip) && (q64 + 2ULL < total64);\n"
+                   << "        const bool hasD = (q64 + 3ULL < total64);\n"
+                   << "        const u32 h4A_e = rotl32(aA, 30) + SHA1_IV4, h4B_e = rotl32(aB, 30) + SHA1_IV4;\n"
+                   << "        const u32 h4C_e = rotl32(aC, 30) + SHA1_IV4, h4D_e = rotl32(aD, 30) + SHA1_IV4;\n"
+                   << "        const bool passA = hasA && check_h4(h4A_e), passB = hasB && check_h4(h4B_e);\n"
+                   << "        const bool passC = hasC && check_h4(h4C_e), passD = hasD && check_h4(h4D_e);\n"
+                   << "        if (warp_all(!(passA || passB || passC || passD))) continue;\n";
+                emit_c0_r76_79_4();
+                ss << "        if (passA && check_full(aA + SHA1_IV0, bA + SHA1_IV1, cA + SHA1_IV2, dA + SHA1_IV3, h4A_e)) record_match(out, (u32)(q64 - (u64)align_skip));\n"
+                   << "        if (passB && check_full(aB + SHA1_IV0, bB + SHA1_IV1, cB + SHA1_IV2, dB + SHA1_IV3, h4B_e)) record_match(out, (u32)(q64 + 1ULL - (u64)align_skip));\n"
+                   << "        if (passC && check_full(aC + SHA1_IV0, bC + SHA1_IV1, cC + SHA1_IV2, dC + SHA1_IV3, h4C_e)) record_match(out, (u32)(q64 + 2ULL - (u64)align_skip));\n"
+                   << "        if (passD && check_full(aD + SHA1_IV0, bD + SHA1_IV1, cD + SHA1_IV2, dD + SHA1_IV3, h4D_e)) record_match(out, (u32)(q64 + 3ULL - (u64)align_skip));\n";
+            } else {
+                emit_c0_r76_79_4();
+                ss << "        const bool hasA = (q64 >= (u64)align_skip) && (q64 < total64);\n"
+                   << "        const bool hasB = (q64 + 1ULL >= (u64)align_skip) && (q64 + 1ULL < total64);\n"
+                   << "        const bool hasC = (q64 + 2ULL >= (u64)align_skip) && (q64 + 2ULL < total64);\n"
+                   << "        const bool hasD = (q64 + 3ULL < total64);\n"
+                   << "        if (hasA && check_full(aA + SHA1_IV0, bA + SHA1_IV1, cA + SHA1_IV2, dA + SHA1_IV3, eA + SHA1_IV4)) record_match(out, (u32)(q64 - (u64)align_skip));\n"
+                   << "        if (hasB && check_full(aB + SHA1_IV0, bB + SHA1_IV1, cB + SHA1_IV2, dB + SHA1_IV3, eB + SHA1_IV4)) record_match(out, (u32)(q64 + 1ULL - (u64)align_skip));\n"
+                   << "        if (hasC && check_full(aC + SHA1_IV0, bC + SHA1_IV1, cC + SHA1_IV2, dC + SHA1_IV3, eC + SHA1_IV4)) record_match(out, (u32)(q64 + 2ULL - (u64)align_skip));\n"
+                   << "        if (hasD && check_full(aD + SHA1_IV0, bD + SHA1_IV1, cD + SHA1_IV2, dD + SHA1_IV3, eD + SHA1_IV4)) record_match(out, (u32)(q64 + 3ULL - (u64)align_skip));\n";
+            }
+        } else {
+            emit_c0_r60_75_4();
+            emit_c0_r76_79_4();
+            ss << "        u32 h0A = aA + SHA1_IV0, h1A = bA + SHA1_IV1, h2A = cA + SHA1_IV2, h3A = dA + SHA1_IV3, h4A = eA + SHA1_IV4;\n"
+               << "        u32 h0B = aB + SHA1_IV0, h1B = bB + SHA1_IV1, h2B = cB + SHA1_IV2, h3B = dB + SHA1_IV3, h4B = eB + SHA1_IV4;\n"
+               << "        u32 h0C = aC + SHA1_IV0, h1C = bC + SHA1_IV1, h2C = cC + SHA1_IV2, h3C = dC + SHA1_IV3, h4C = eC + SHA1_IV4;\n"
+               << "        u32 h0D = aD + SHA1_IV0, h1D = bD + SHA1_IV1, h2D = cD + SHA1_IV2, h3D = dD + SHA1_IV3, h4D = eD + SHA1_IV4;\n";
+
+            const std::string last_index = std::to_string(n_extra - 1);
+            auto emit_extra_pair = [&](const char *s1, const char *s2, int k1, int k2) {
+                ss << "        {\n"
+                   << "            u32 ph0A = h0" << s1 << ", ph1A = h1" << s1 << ", ph2A = h2" << s1
+                   << ", ph3A = h3" << s1 << ", ph4A = h4" << s1 << ";\n"
+                   << "            u32 ph0B = h0" << s2 << ", ph1B = h1" << s2 << ", ph2B = h2" << s2
+                   << ", ph3B = h3" << s2 << ", ph4B = h4" << s2 << ";\n";
+                if (n_extra > 1) {
+#if !GPG_UNROLL_EXTRA_CHUNKS
+                    ss << "            #pragma unroll 1\n";
+#else
+                    ss << "            #pragma unroll\n";
+#endif
+                    ss << "            for (u32 ch = 0; ch < " << (n_extra - 1) << "u; ch++) {\n"
+                       << "                u32 aA = ph0A, bA = ph1A, cA = ph2A, dA = ph3A, eA = ph4A;\n"
+                       << "                u32 aB = ph0B, bB = ph1B, cB = ph2B, dB = ph3B, eB = ph4B;\n"
+                       << "                #pragma unroll\n"
+                       << "                for (int i = 0; i < 20; i++) { u32 wk = " << extra_wk << "; RND0_2(wk, wk); }\n"
+                       << "                #pragma unroll\n"
+                       << "                for (int i = 20; i < 40; i++) { u32 wk = " << extra_wk << "; RND1_2(wk, wk); }\n"
+                       << "                #pragma unroll\n"
+                       << "                for (int i = 40; i < 60; i++) { u32 wk = " << extra_wk << "; RND2_2(wk, wk); }\n"
+                       << "                #pragma unroll\n"
+                       << "                for (int i = 60; i < 80; i++) { u32 wk = " << extra_wk << "; RND1_2(wk, wk); }\n"
+                       << "                ph0A += aA; ph1A += bA; ph2A += cA; ph3A += dA; ph4A += eA;\n"
+                       << "                ph0B += aB; ph1B += bB; ph2B += cB; ph3B += dB; ph4B += eB;\n"
+                       << "            }\n";
+                }
+                ss << "            const ExtraChunkArgs &last = " << d.job("extra[" + last_index + "]") << ";\n"
+                   << "            u32 aA = ph0A, bA = ph1A, cA = ph2A, dA = ph3A, eA = ph4A;\n"
+                   << "            u32 aB = ph0B, bB = ph1B, cB = ph2B, dB = ph3B, eB = ph4B;\n"
+                   << "            #pragma unroll\n"
+                   << "            for (int i = 0; i < 20; i++) { u32 wk = " << last_wk("i") << "; RND0_2(wk, wk); }\n"
+                   << "            #pragma unroll\n"
+                   << "            for (int i = 20; i < 40; i++) { u32 wk = " << last_wk("i") << "; RND1_2(wk, wk); }\n"
+                   << "            #pragma unroll\n"
+                   << "            for (int i = 40; i < 60; i++) { u32 wk = " << last_wk("i") << "; RND2_2(wk, wk); }\n";
+                if (compiled.can_early_exit_r75 && d.ballot) {
+                    ss << "            #pragma unroll\n"
+                       << "            for (int i = 60; i < 76; i++) { u32 wk = " << last_wk("i") << "; RND1_2(wk, wk); }\n"
+                       << "            const u32 h4A_e = rotl32(aA, 30) + ph4A;\n"
+                       << "            const u32 h4B_e = rotl32(aB, 30) + ph4B;\n"
+                       << "            const bool has1 = (q64 + " << k1 << "ULL >= (u64)align_skip) && (q64 + " << k1 << "ULL < total64);\n"
+                       << "            const bool has2 = (q64 + " << k2 << "ULL >= (u64)align_skip) && (q64 + " << k2 << "ULL < total64);\n"
+                       << "            const bool pass1 = has1 && check_h4(h4A_e);\n"
+                       << "            const bool pass2 = has2 && check_h4(h4B_e);\n"
+                       << "            if (!warp_all(!(pass1 || pass2))) {\n"
+                       << "                #pragma unroll\n"
+                       << "                for (int i = 76; i < 80; i++) { u32 wk = " << last_wk("i") << "; RND1_2(wk, wk); }\n"
+                       << "                if (pass1 && check_full(ph0A + aA, ph1A + bA, ph2A + cA, ph3A + dA, h4A_e))\n"
+                       << "                    record_match(out, (u32)(q64 + " << k1 << "ULL - (u64)align_skip));\n"
+                       << "                if (pass2 && check_full(ph0B + aB, ph1B + bB, ph2B + cB, ph3B + dB, h4B_e))\n"
+                       << "                    record_match(out, (u32)(q64 + " << k2 << "ULL - (u64)align_skip));\n"
+                       << "            }\n";
+                } else {
+                    ss << "            #pragma unroll\n"
+                       << "            for (int i = 60; i < 80; i++) { u32 wk = " << last_wk("i") << "; RND1_2(wk, wk); }\n"
+                       << "            const bool has1 = (q64 + " << k1 << "ULL >= (u64)align_skip) && (q64 + " << k1 << "ULL < total64);\n"
+                       << "            const bool has2 = (q64 + " << k2 << "ULL >= (u64)align_skip) && (q64 + " << k2 << "ULL < total64);\n"
+                       << "            if (has1 && check_full(ph0A + aA, ph1A + bA, ph2A + cA, ph3A + dA, ph4A + eA))\n"
+                       << "                record_match(out, (u32)(q64 + " << k1 << "ULL - (u64)align_skip));\n"
+                       << "            if (has2 && check_full(ph0B + aB, ph1B + bB, ph2B + cB, ph3B + dB, ph4B + eB))\n"
+                       << "                record_match(out, (u32)(q64 + " << k2 << "ULL - (u64)align_skip));\n";
+                }
+                ss << "        }\n";
+            };
+            emit_extra_pair("A", "B", 0, 1);
+            emit_extra_pair("C", "D", 2, 3);
+        }
+        ss << "    }\n}\n";
+        return ss.str();
+    }
+
     if (vulkan) {
         ss << R"GLSL(
     // Align each 2-way ILP pair to an (odd, even) timestamp pair (tA, tB = tA ^ 1u) so
