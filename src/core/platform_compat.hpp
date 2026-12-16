@@ -1,5 +1,5 @@
-#ifndef _PLATFORM_COMPAT_HPP_
-#define _PLATFORM_COMPAT_HPP_
+#ifndef GPG_FILTER_PLATFORM_COMPAT_HPP_
+#define GPG_FILTER_PLATFORM_COMPAT_HPP_
 
 // Minimal header-only portability layer for the POSIX-only pieces of the host:
 // executable directory discovery, dynamic library loading, exclusive 0600 file creation,

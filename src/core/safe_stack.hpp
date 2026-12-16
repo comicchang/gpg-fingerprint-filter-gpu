@@ -1,5 +1,5 @@
-#ifndef _SAFE_STACK_HPP_
-#define _SAFE_STACK_HPP_
+#ifndef GPG_FILTER_SAFE_STACK_HPP_
+#define GPG_FILTER_SAFE_STACK_HPP_
 
 #include <condition_variable>
 #include <deque>

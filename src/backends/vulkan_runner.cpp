@@ -320,6 +320,8 @@ public:
     void ensure_kernel_compiled(u32 n_chunk) override;
     void submit_async(int slot, GPGKey &&key, u32 base_time) override;
     std::optional<CollectedBatch> collect_slot(int slot) override;
+    void submit_async_job(int slot, const PreparedSearchJob &job) override;
+    std::optional<CollectedJobBatch> collect_job_slot(int slot) override;
     bool slot_busy(int slot) const override { return slots_[slot].busy; }
 
 private:
@@ -674,19 +676,32 @@ void VulkanDeviceRunner::ensure_kernel_compiled(u32 n_chunk) {
     if (kernel_cache_.find(n_chunk) != kernel_cache_.end())
         return;
 
-    std::string source =
-        generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, subgroup_supported_);
     std::string log;
-    std::vector<uint32_t> spirv = compile_glsl_to_spirv(source, log);
-    if (spirv.empty() && subgroup_supported_) {
-        // A driver may advertise BASIC subgroup ops but still reject the ballot extension.
-        // Fall back to the portable full-80-round kernel instead of failing the whole backend.
-        std::fprintf(stderr, "[vulkan] subgroup early-exit compile failed; falling back: %s\n",
-                     log.c_str());
-        subgroup_supported_ = false;
-        source = generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, false);
-        log.clear();
+    std::vector<uint32_t> spirv;
+    const char *use_slang = std::getenv("GPG_VULKAN_SLANG");
+    if (use_slang && std::atoi(use_slang) != 0) {
+        const std::string slang_src =
+            generate_fused_kernel(GpuBackendKind::Slang, n_chunk, pattern_, subgroup_supported_);
+        spirv = compile_slang_to_spirv(slang_src, log, subgroup_supported_);
+        if (spirv.empty()) {
+            std::fprintf(stderr, "[vulkan] GPG_VULKAN_SLANG fallback to GLSL: %s\n", log.c_str());
+            log.clear();
+        }
+    }
+    if (spirv.empty()) {
+        std::string source =
+            generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, subgroup_supported_);
         spirv = compile_glsl_to_spirv(source, log);
+        if (spirv.empty() && subgroup_supported_) {
+            // A driver may advertise BASIC subgroup ops but still reject the ballot extension.
+            // Fall back to the portable full-80-round kernel instead of failing the whole backend.
+            std::fprintf(stderr, "[vulkan] subgroup early-exit compile failed; falling back: %s\n",
+                         log.c_str());
+            subgroup_supported_ = false;
+            source = generate_fused_kernel(GpuBackendKind::Vulkan, n_chunk, pattern_, false);
+            log.clear();
+            spirv = compile_glsl_to_spirv(source, log);
+        }
     }
     if (spirv.empty())
         throw std::runtime_error("Vulkan GLSL -> SPIR-V compilation failed on '" + info_.name +
@@ -797,6 +812,69 @@ std::optional<VulkanDeviceRunner::CollectedBatch> VulkanDeviceRunner::collect_sl
     CollectedBatch batch{std::move(*s.key), {}, s.total_offsets};
     batch.matched_timestamps = collect_matched_timestamps(matches, s.base_time, s.total_offsets);
 
+    s.key.reset();
+    s.base_time = 0;
+    s.total_offsets = 0;
+    s.busy = false;
+    return batch;
+}
+
+void VulkanDeviceRunner::submit_async_job(int slot, const PreparedSearchJob &job) {
+    DIE_ON_ERR(slot >= 0 && slot < NUM_SLOTS);
+    PipelineSlot &s = slots_[slot];
+    DIE_ON_ERR(!s.busy);
+    if (job.total_offsets == 0)
+        throw std::runtime_error("PreparedSearchJob::total_offsets must be >= 1");
+    if (job.sha256 != pattern_.sha256)
+        throw std::runtime_error("PreparedSearchJob hash mode does not match pattern");
+
+    const u32 chunks = job.n_chunk;
+    DIE_ON_ERR(job.payload_bytes() <= job_bytes_);
+    ensure_kernel_compiled(chunks);
+    const VkPipeline pipeline = kernel_cache_.at(chunks).pipeline;
+
+    std::memcpy(s.job_map, job.payload(), job.payload_bytes());
+    std::memset(s.out_map, 0, sizeof(GpuMatchBuffer));
+
+    vk_check("vkResetCommandBuffer", vkResetCommandBuffer(s.cmd, 0));
+    VkCommandBufferBeginInfo begin =
+        vk_struct<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vk_check("vkBeginCommandBuffer", vkBeginCommandBuffer(s.cmd, &begin));
+    vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout_, 0, 1,
+                            &s.desc, 0, nullptr);
+    const PushConstants pc{job.base_time, job.total_offsets};
+    vkCmdPushConstants(s.cmd, pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(s.cmd, grid_blocks_, 1, 1);
+    vk_check("vkEndCommandBuffer", vkEndCommandBuffer(s.cmd));
+
+    VkSubmitInfo submit = vk_struct<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &s.cmd;
+    vk_check("vkResetFences", vkResetFences(device_, 1, &s.fence));
+    vk_check("vkQueueSubmit", vkQueueSubmit(queue_, 1, &submit, s.fence));
+
+    s.key.reset();
+    s.base_time = job.base_time;
+    s.total_offsets = job.total_offsets;
+    s.busy = true;
+}
+
+std::optional<VulkanDeviceRunner::CollectedJobBatch> VulkanDeviceRunner::collect_job_slot(int slot) {
+    DIE_ON_ERR(slot >= 0 && slot < NUM_SLOTS);
+    PipelineSlot &s = slots_[slot];
+    if (!s.busy)
+        return std::nullopt;
+
+    vk_check("vkWaitForFences", vkWaitForFences(device_, 1, &s.fence, VK_TRUE, UINT64_MAX));
+
+    GpuMatchBuffer matches;
+    std::memcpy(&matches, s.out_map, sizeof(matches));
+
+    CollectedJobBatch batch{collect_matched_offsets(matches, s.total_offsets),
+                            s.base_time,
+                            s.total_offsets};
     s.key.reset();
     s.base_time = 0;
     s.total_offsets = 0;

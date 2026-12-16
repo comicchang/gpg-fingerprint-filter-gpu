@@ -37,7 +37,10 @@ static_assert(offsetof(Sha1KeyPrecomp, c0) == sizeof(u32),
 static_assert(offsetof(Sha1KeyPrecomp, extra) - offsetof(Sha1KeyPrecomp, c0) ==
                   sizeof(Sha1Chunk0Precomp),
               "c0 and extra must stay contiguous (MSL KernelJobArgs prefix)");
-static_assert(sizeof(Sha256SearchJob) == 4 + kMaxSha256Blocks * 16 * 4,
+static_assert(sizeof(Sha256Block0Precomp) == 36 * 4,
+              "Sha256Block0Precomp must stay 144 bytes (MSL layout)");
+static_assert(sizeof(Sha256SearchJob) ==
+                  4 + sizeof(Sha256Block0Precomp) + 64 * 4 + kMaxSha256Blocks * 16 * 4,
               "Sha256SearchJob must stay layout-identical to MSL KernelJobArgs");
 
 std::string ns_error(NSError *err) {
@@ -84,6 +87,8 @@ public:
     void ensure_kernel_compiled(u32 n_chunk) override;
     void submit_async(int slot, GPGKey &&key, u32 base_time) override;
     std::optional<CollectedBatch> collect_slot(int slot) override;
+    void submit_async_job(int slot, const PreparedSearchJob &job) override;
+    std::optional<CollectedJobBatch> collect_job_slot(int slot) override;
     bool slot_busy(int slot) const override { return slots_[slot].busy; }
 
 private:
@@ -287,6 +292,69 @@ std::optional<MetalDeviceRunner::CollectedBatch> MetalDeviceRunner::collect_slot
     const auto *mb = static_cast<const GpuMatchBuffer *>([s.out_buf contents]);
     batch.matched_timestamps = collect_matched_timestamps(*mb, s.base_time, s.total_offsets);
 
+    reset_slot(s);
+    return batch;
+}
+
+void MetalDeviceRunner::submit_async_job(int slot, const PreparedSearchJob &job) {
+    DIE_ON_ERR(slot >= 0 && slot < NUM_SLOTS);
+    PipelineSlot &s = slots_[slot];
+    DIE_ON_ERR(!s.busy);
+    if (job.total_offsets == 0)
+        throw std::runtime_error("PreparedSearchJob::total_offsets must be >= 1");
+    if (job.sha256 != pattern_.sha256)
+        throw std::runtime_error("PreparedSearchJob hash mode does not match pattern");
+
+    const u32 chunks = job.n_chunk;
+    const size_t payload_bytes = job.payload_bytes();
+    DIE_ON_ERR(payload_bytes <= [s.job_buf length]);
+    std::memcpy([s.job_buf contents], job.payload(), payload_bytes);
+
+    ensure_kernel_compiled(chunks);
+    id<MTLComputePipelineState> pso = kernel_cache_.at(chunks);
+
+    std::memset([s.out_buf contents], 0, sizeof(GpuMatchBuffer));
+
+    @autoreleasepool {
+        const DispatchParams params{job.base_time, job.total_offsets};
+        id<MTLCommandBuffer> cmd = [s.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pso];
+        [enc setBuffer:s.job_buf offset:0 atIndex:0];
+        [enc setBytes:&params length:sizeof(params) atIndex:1];
+        [enc setBuffer:s.out_buf offset:0 atIndex:2];
+        [enc dispatchThreadgroups:MTLSizeMake(grid_blocks_, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(thread_per_block_, 1, 1)];
+        [enc endEncoding];
+
+        s.key.reset();
+        s.base_time = job.base_time;
+        s.total_offsets = job.total_offsets;
+        s.cmd_buf = cmd;
+        s.busy = true;
+        [cmd commit];
+    }
+}
+
+std::optional<MetalDeviceRunner::CollectedJobBatch> MetalDeviceRunner::collect_job_slot(int slot) {
+    DIE_ON_ERR(slot >= 0 && slot < NUM_SLOTS);
+    PipelineSlot &s = slots_[slot];
+    if (!s.busy)
+        return std::nullopt;
+
+    @autoreleasepool {
+        [s.cmd_buf waitUntilCompleted];
+        if (s.cmd_buf.status == MTLCommandBufferStatusError) {
+            NSError *err = s.cmd_buf.error;
+            reset_slot(s);
+            throw std::runtime_error("Metal command buffer failed: " + ns_error(err));
+        }
+    }
+
+    const auto *mb = static_cast<const GpuMatchBuffer *>([s.out_buf contents]);
+    CollectedJobBatch batch{collect_matched_offsets(*mb, s.total_offsets),
+                            s.base_time,
+                            s.total_offsets};
     reset_slot(s);
     return batch;
 }

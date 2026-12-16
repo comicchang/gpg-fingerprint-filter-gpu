@@ -1,5 +1,5 @@
-#ifndef _FAST_25519_HPP_
-#define _FAST_25519_HPP_
+#ifndef GPG_FILTER_FAST_25519_HPP_
+#define GPG_FILTER_FAST_25519_HPP_
 
 #include <array>
 #include <cstddef>

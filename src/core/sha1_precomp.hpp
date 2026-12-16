@@ -1,5 +1,5 @@
-#ifndef _SHA1_PRECOMP_HPP_
-#define _SHA1_PRECOMP_HPP_
+#ifndef GPG_FILTER_SHA1_PRECOMP_HPP_
+#define GPG_FILTER_SHA1_PRECOMP_HPP_
 
 #include <array>
 #include <cstddef>
@@ -50,7 +50,7 @@ struct Sha1KeyPrecomp {
 };
 
 // Safely pads an OpenPGP v4 fingerprint packet (0x99 || len || body) into big-endian 32-bit words
-// and precomputes Chunk 0 (Round 0 + GF(2) Wbase[16..40]) and all Extra Chunks (WK[0..79]).
+// and precomputes Chunk 0 (Rounds 0..5 + GF(2) Wbase[16..79]) and all Extra Chunks (WK[0..79]).
 Sha1KeyPrecomp build_sha1_precomp(const std::vector<uint8_t> &fpr_hash_packet);
 
 // Returns exact SHA-1 padded chunk count for a given packet byte length (uses safe unsigned math).

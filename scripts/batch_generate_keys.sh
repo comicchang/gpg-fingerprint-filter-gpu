@@ -30,6 +30,8 @@ BIN="${GPG_FILTER_BIN:-}"
 if [ -z "$BIN" ]; then
     if [ -x "$REPO_ROOT/build/gpg-fingerprint-filter-gpu" ]; then
         BIN="$REPO_ROOT/build/gpg-fingerprint-filter-gpu"
+    elif [ -x "$REPO_ROOT/build-cpu/gpg-fingerprint-filter-gpu" ]; then
+        BIN="$REPO_ROOT/build-cpu/gpg-fingerprint-filter-gpu"
     elif [ -x "$REPO_ROOT/gpg-fingerprint-filter-gpu" ]; then
         BIN="$REPO_ROOT/gpg-fingerprint-filter-gpu"
     else
@@ -40,7 +42,8 @@ fi
 
 mkdir -m 0700 -p -- "$OUTPUT_FOLDER"
 
-# Single persistent process using native -n <count> and -d <gpu> (no per-key CUDA/NVRTC restart!)
+# Single persistent process using native -n <count> and -d <gpu> (no per-key CUDA/NVRTC restart!).
+# Note: `23{11}` matches `2` followed by eleven `3`s (`233333333333`, 48-bit suffix).
 exec "$BIN" \
     -d "$GPU_SPEC" \
     -n "$KEY_COUNT" \

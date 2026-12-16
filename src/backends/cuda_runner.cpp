@@ -175,14 +175,38 @@ void CudaDeviceRunner::bind_ctx() const {
 
 CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_chunk) {
     bind_ctx();
-    std::string cuda_src = generate_fused_cuda_kernel(n_chunk, pattern_);
     const char *kernel_name = pattern_.sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused";
+    const int dev_cc = cc_major_ * 10 + cc_minor_;
+
+    const char *use_slang = std::getenv("GPG_CUDA_SLANG");
+    if (use_slang && std::atoi(use_slang) != 0) {
+        const std::string slang_src = generate_fused_kernel(GpuBackendKind::Slang, n_chunk, pattern_);
+        std::string slang_log;
+        const std::string ptx = compile_slang_to_ptx(slang_src, dev_cc, slang_log);
+        if (!ptx.empty()) {
+            CompiledKernel ck;
+            CUresult load_res = cuModuleLoadData(&ck.module, ptx.c_str());
+            if (load_res == CUDA_SUCCESS) {
+                CUresult fn_res = cuModuleGetFunction(&ck.func, ck.module, kernel_name);
+                if (fn_res == CUDA_SUCCESS) {
+                    info_.detail = "CC " + std::to_string(cc_major_) + "." + std::to_string(cc_minor_) +
+                                   ", " + std::to_string(sm_count_) + " SMs, target slang_ptx_" +
+                                   std::to_string(dev_cc);
+                    return ck;
+                }
+                cuModuleUnload(ck.module);
+            }
+        } else {
+            std::fprintf(stderr, "[cuda] GPG_CUDA_SLANG fallback to NVRTC: %s\n", slang_log.c_str());
+        }
+    }
+
+    std::string cuda_src = generate_fused_cuda_kernel(n_chunk, pattern_);
 
     // Build candidate architecture list:
     // 1) Native SASS CUBIN for exact GPU (sm_86 for RTX 3080, sm_89 for 4090, sm_120 for 5090, etc.)
     // 2) Native PTX (compute_XX)
     // 3) Forward-compatible fallback PTX targets if running an older CUDA Toolkit on a newer GPU
-    const int dev_cc = cc_major_ * 10 + cc_minor_;
     struct Target {
         std::string flag;
         bool is_cubin;
@@ -340,6 +364,54 @@ std::optional<CudaDeviceRunner::CollectedBatch> CudaDeviceRunner::collect_slot(i
     batch.matched_timestamps =
         collect_matched_timestamps(*s.h_matches, s.base_time, s.total_offsets);
     return batch;
+}
+
+void CudaDeviceRunner::submit_async_job(int slot, const PreparedSearchJob &job) {
+    DIE_ON_ERR(slot >= 0 && slot < NUM_SLOTS);
+    DIE_ON_ERR(!slots_[slot].busy);
+    if (job.total_offsets == 0)
+        throw std::runtime_error("PreparedSearchJob::total_offsets must be >= 1");
+    if (job.sha256 != pattern_.sha256)
+        throw std::runtime_error("PreparedSearchJob hash mode does not match pattern");
+
+    bind_ctx();
+
+    PipelineSlot &s = slots_[slot];
+    const u32 chunks = job.n_chunk;
+    ensure_kernel_compiled(chunks);
+    const CUfunction func = kernel_cache_.at(chunks).func;
+
+    s.key.reset();
+    s.base_time = job.base_time;
+    s.total_offsets = job.total_offsets;
+    s.busy = true;
+
+    CU_CALL(cuMemsetD32Async, s.d_matches, 0u, 1, s.stream);
+
+    const void *payload = job.payload();
+    u32 base_time = job.base_time;
+    u32 total_offsets = job.total_offsets;
+    void *args[] = {const_cast<void *>(payload), &base_time, &total_offsets, &s.d_matches};
+    CU_CALL(cuLaunchKernel, func, grid_blocks_, 1, 1, thread_per_block_, 1, 1,
+            0, s.stream, args, nullptr);
+    CU_CALL(cuMemcpyDtoHAsync, s.h_matches, s.d_matches, sizeof(GpuMatchBuffer), s.stream);
+}
+
+std::optional<CudaDeviceRunner::CollectedJobBatch> CudaDeviceRunner::collect_job_slot(int slot) {
+    DIE_ON_ERR(slot >= 0 && slot < NUM_SLOTS);
+    PipelineSlot &s = slots_[slot];
+    if (!s.busy)
+        return std::nullopt;
+
+    bind_ctx();
+    CU_CALL(cuStreamSynchronize, s.stream);
+
+    s.key.reset();
+    s.busy = false;
+
+    return CollectedJobBatch{collect_matched_offsets(*s.h_matches, s.total_offsets),
+                             s.base_time,
+                             s.total_offsets};
 }
 
 const GpuBackendPluginV1 &gpg_filter_plugin_cuda() {

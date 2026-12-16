@@ -1,8 +1,12 @@
 #include "pattern_compiler.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <map>
@@ -11,12 +15,16 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "platform_compat.hpp"
+
 const char *gpu_backend_name(GpuBackendKind backend) {
     switch (backend) {
     case GpuBackendKind::Metal:
         return "metal";
     case GpuBackendKind::Vulkan:
         return "vulkan";
+    case GpuBackendKind::Slang:
+        return "slang";
     case GpuBackendKind::Cuda:
         break;
     }
@@ -34,8 +42,10 @@ GpuBackendKind gpu_backend_from_name(const std::string &name) {
         return GpuBackendKind::Metal;
     if (lo == "vulkan" || lo == "vk")
         return GpuBackendKind::Vulkan;
+    if (lo == "slang")
+        return GpuBackendKind::Slang;
     throw std::runtime_error("unknown GPU backend '" + name +
-                             "' (expected cuda, metal, or vulkan/vk)");
+                             "' (expected cuda, metal, vulkan/vk, or slang)");
 }
 
 namespace {
@@ -352,9 +362,40 @@ static std::string nibble_expr(int pos) {
     return oss.str();
 }
 
+struct GuardSummary {
+    uint32_t lit_mask = 0;
+    uint32_t lit_val = 0;
+    uint32_t swar_09_m8 = 0;
+    uint32_t swar_af_m8 = 0;
+    std::array<uint32_t, 8> same_eq{}; // index d in 1..7 -> mask for ((h ^ (h >> 4*d)) & mask) == 0
+    std::set<std::string> extra_terms; // custom classes, steps, neq_pairs, b64 class checks
+};
+
+// Returns true iff every 32-bit guard word satisfying `a` is mathematically guaranteed to satisfy `b`.
+static bool guard_implies(const GuardSummary &a, const GuardSummary &b) {
+    if ((a.lit_mask & b.lit_mask) != b.lit_mask)
+        return false;
+    if ((a.lit_val & b.lit_mask) != b.lit_val)
+        return false;
+    if ((a.swar_09_m8 & b.swar_09_m8) != b.swar_09_m8)
+        return false;
+    if ((a.swar_af_m8 & b.swar_af_m8) != b.swar_af_m8)
+        return false;
+    for (int d = 1; d < 8; d++) {
+        if ((a.same_eq[d] & b.same_eq[d]) != b.same_eq[d])
+            return false;
+    }
+    for (const auto &t : b.extra_terms) {
+        if (a.extra_terms.find(t) == a.extra_terms.end())
+            return false;
+    }
+    return true;
+}
+
 struct ClauseCode {
     std::string h4_pred;   // Necessary condition using ONLY the last word ("true" if unconstrained)
     std::string rest_pred; // Remaining conditions (may use all words; "true" if h4_pred is complete)
+    GuardSummary guard;    // Structured guard terms used for exact subsumption pruning in check_h4/h7
 };
 
 // Compiles a single PatternClause into optimal SWAR 32-bit bitwise C/CUDA predicates,
@@ -363,6 +404,7 @@ static ClauseCode emit_clause_swar(const PatternClause &cl, int n_words) {
     const int guard_w = n_words - 1;
     std::vector<std::string> h4_terms;
     std::vector<std::string> rest_terms;
+    GuardSummary guard;
 
     auto add_term = [&](bool only_guard, const std::string &expr) {
         if (only_guard)
@@ -406,19 +448,29 @@ static ClauseCode emit_clause_swar(const PatternClause &cl, int n_words) {
                 add_term(is_guard, "(" + hw + " == " + hex32(lit_val) + ")");
             else
                 add_term(is_guard, "((" + hw + " & " + hex32(lit_mask) + ") == " + hex32(lit_val) + ")");
+            if (is_guard) {
+                guard.lit_mask = lit_mask;
+                guard.lit_val = lit_val & lit_mask;
+            }
         }
         if (swar_09_m8 != 0) {
             add_term(is_guard, "((" + hw + " & ((" + hw + " << 1) | (" + hw + " << 2)) & " +
                                 hex32(swar_09_m8) + ") == 0u)");
+            if (is_guard)
+                guard.swar_09_m8 = swar_09_m8;
         }
         if (swar_af_m8 != 0) {
             add_term(is_guard, "((" + hw + " & ((" + hw + " << 1) | (" + hw + " << 2)) & " +
                                 hex32(swar_af_m8) + ") == " + hex32(swar_af_m8) + ")");
+            if (is_guard)
+                guard.swar_af_m8 = swar_af_m8;
         }
         for (const auto &cc : custom_classes) {
             std::ostringstream oss;
             oss << "((" << hex32(cc.second) << " >> " << nibble_expr(cc.first) << ") & 1u)";
             add_term(is_guard, oss.str());
+            if (is_guard)
+                guard.extra_terms.insert(oss.str());
         }
     }
 
@@ -506,6 +558,8 @@ static ClauseCode emit_clause_swar(const PatternClause &cl, int n_words) {
         std::ostringstream oss;
         oss << "(((" << hw << " ^ (" << hw << " >> " << (d * 4) << ")) & " << hex32(mask) << ") == 0u)";
         add_term(w == guard_w, oss.str());
+        if (w == guard_w && d >= 1 && d < 8)
+            guard.same_eq[d] |= mask;
     }
 
     for (const auto &kv : cross_word_masks) {
@@ -567,24 +621,12 @@ static ClauseCode emit_clause_swar(const PatternClause &cl, int n_words) {
             std::string hw = "h" + std::to_string(w);
             std::ostringstream oss;
             if (delta == +1) {
-                // Each nibble p in start..end-1 satisfies nib(p)+1 == nib(p+1) and nib(start) <= 16-run_len
-                // Also ensure no intermediate nibble is 15 (guaranteed if nib(start) <= 16-run_len AND chain holds!)
-                // Check: nib(start) <= 16 - run_len AND ((((hw >> 4) & step_mask) + ones_mask) ^ hw) & step_mask == 0
-                // Note: if nib(p) == 15 for some p > start, it couldn't equal nib(start) + (p - start) <= 15 unless p == end,
-                // which is not in (hw >> 4) & step_mask! Wait: we must also ensure no borrow/carry between nibbles
-                // when adding ones_mask: if any nibble in ((hw >> 4) & step_mask) is 0xF, adding 1 would carry into the
-                // next higher nibble and produce 0x0 in that slot, which could only match if hw has 0x0 and next higher
-                // nibble matches carry. To be 100% immune to carry aliasing, forbid 0xF in nibbles start..end-1:
-                // ((hw >> 4) & step_mask) has no 0xF nibble, OR even simpler: check nib(start) <= 16 - run_len AND
-                // exact SWAR check using no-carry addition: since nibbles are 4 bits, checking
-                // (((hw >> 4) & step_mask) + ones_mask) == (hw & step_mask) works whenever no nibble in (hw>>4)&step_mask is 0xF,
-                // Wait: what if nibbles are (0, F, 0)? (0, F) + (1, 1) = (2, 0) != (F, 0)! Can carry EVER falsely match?
-                // Let's prove: if nibble k is F, (F+1)=0x10 puts 0 in slot k and +1 carry into slot k-1.
-                // Then slot k requires nib(k+1) == 0, AND slot k-1 requires nib(k) == nib(k-1) + 2 (so nib(k-1) = 13).
-                // Wait: then (13, 15, 0) -> (hw>>4) = (?, 13, 15), + (0,1,1) = (?, 15, 0) == hw's (15, 0)! YES! (D, F, 0) WOULD FALSELY MATCH!
-                // What a great catch! Checking `((hw & prev_mask) == prev_mask)` or simply comparing nibble-by-nibble?
-                // Even better: prevent carry by splitting odd/even nibbles (0x0F0F0F0F and 0xF0F0F0F0)!
-                // In 0x0F0F0F0F, every active nibble has a 4-bit zero gap above it so carry NEVER touches another active nibble!
+                // Each nibble p in start..end-1 must satisfy nib(p) + 1 == nib(p + 1) with
+                // nib(start) <= 16 - run_len. A single packed addition across adjacent nibbles
+                // would allow carry aliasing (e.g. (0xD, 0xF, 0x0): (0xD, 0xF) + (0x1, 0x1) =
+                // (0xF, 0x0) via carry from 0xF + 1). Splitting active nibbles into even/odd
+                // masks (0x0F0F0F0F and 0xF0F0F0F0) leaves a 4-bit zero guard above every active
+                // lane so carries never cross into another active nibble.
                 uint32_t m_even = step_mask & 0x0F0F0F0Fu;
                 uint32_t m_odd  = step_mask & 0xF0F0F0F0u;
                 uint32_t o_even = ones_mask & 0x0F0F0F0Fu;
@@ -613,6 +655,8 @@ static ClauseCode emit_clause_swar(const PatternClause &cl, int n_words) {
                 oss << ")";
             }
             add_term(w == guard_w, oss.str());
+            if (w == guard_w)
+                guard.extra_terms.insert(oss.str());
         } else {
             // Cross-word boundary step (pos = 7,15,23,31 -> pos+1 = 8,16,24,32)
             std::ostringstream oss;
@@ -630,6 +674,8 @@ static ClauseCode emit_clause_swar(const PatternClause &cl, int n_words) {
         std::ostringstream oss;
         oss << "(" << nibble_expr(nq.first) << " != " << nibble_expr(nq.second) << ")";
         add_term(both_guard, oss.str());
+        if (both_guard)
+            guard.extra_terms.insert(oss.str());
     }
 
     auto join_and = [](const std::vector<std::string> &v) -> std::string {
@@ -642,7 +688,7 @@ static ClauseCode emit_clause_swar(const PatternClause &cl, int n_words) {
         return oss.str();
     };
 
-    return {join_and(h4_terms), join_and(rest_terms)};
+    return {join_and(h4_terms), join_and(rest_terms), std::move(guard)};
 }
 
 // Fast SplitMix64 PRNG for deterministic Monte Carlo probability estimation.
@@ -781,9 +827,409 @@ static double exact_clause_prob(const PatternClause &cl, int n_nibbles) {
     return total_p;
 }
 
+// ---- 6-bit Base64 SWAR compiler helpers (OpenSSH SHA256:<43-char Base64>) -------------------
+
+static int b64_char_to_idx(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return 26 + (c - 'a');
+    if (c >= '0' && c <= '9') return 52 + (c - '0');
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static uint64_t expand_b64_case_mask(uint64_t mask, bool ignore_case) {
+    if (!ignore_case)
+        return mask;
+    const uint64_t letters_hi = mask & ((1ULL << 26) - 1ULL);
+    const uint64_t letters_lo = (mask >> 26) & ((1ULL << 26) - 1ULL);
+    const uint64_t merged = letters_hi | letters_lo;
+    return (mask & ~((1ULL << 52) - 1ULL)) | merged | (merged << 26);
+}
+
+static inline uint32_t extract_b64_sextet(const uint32_t *h, int p) {
+    if (p == 42)
+        return (h[7] & 0xFu) << 2;
+    const int bit0 = p * 6;
+    const int w0 = bit0 / 32;
+    const int b0 = bit0 % 32;
+    if (b0 <= 26)
+        return (h[w0] >> (26 - b0)) & 0x3Fu;
+    const int k_hi = 32 - b0; // 4 or 2
+    const int k_lo = 6 - k_hi;
+    const uint32_t hi = h[w0] & ((1u << k_hi) - 1u);
+    const uint32_t lo = h[w0 + 1] >> (32 - k_lo);
+    return (hi << k_lo) | lo;
+}
+
+struct B64SeqParser {
+    const std::string &src;
+    size_t pos = 0;
+    bool ignore_case = false;
+
+    std::vector<uint64_t> parse_seq(bool stop_on_rparen) {
+        std::vector<uint64_t> out;
+        while (pos < src.size()) {
+            const char c = src[pos];
+            if (stop_on_rparen && c == ')')
+                break;
+            if (c == ')' || c == '{' || c == '}')
+                throw std::runtime_error(std::string("unexpected '") + c + "' in Base64 pattern: " + src);
+
+            std::vector<uint64_t> unit;
+            if (c == '(') {
+                pos++;
+                unit = parse_seq(true);
+                if (pos >= src.size() || src[pos] != ')')
+                    throw std::runtime_error("unmatched '(' in Base64 pattern: " + src);
+                pos++;
+                if (unit.empty())
+                    throw std::runtime_error("empty group '()' in Base64 pattern: " + src);
+            } else if (c == '.' || c == '?') {
+                pos++;
+                unit.push_back(~0ULL);
+            } else if (c == '[') {
+                pos++;
+                bool neg = false;
+                if (pos < src.size() && src[pos] == '^') {
+                    neg = true;
+                    pos++;
+                }
+                if (pos >= src.size() || src[pos] == ']')
+                    throw std::runtime_error("empty character class '[]' in Base64 pattern: " + src);
+                uint64_t mask = 0;
+                while (pos < src.size() && src[pos] != ']') {
+                    const char a = src[pos++];
+                    const int ia = b64_char_to_idx(a);
+                    if (ia < 0)
+                        throw std::runtime_error(std::string("invalid Base64 char '") + a +
+                                                 "' in character class: " + src);
+                    if (pos + 1 < src.size() && src[pos] == '-' && src[pos + 1] != ']') {
+                        pos++;
+                        const char b = src[pos++];
+                        const int ib = b64_char_to_idx(b);
+                        if ((a >= 'A' && a <= 'Z' && b >= 'A' && b <= 'Z' && a <= b) ||
+                            (a >= 'a' && a <= 'z' && b >= 'a' && b <= 'z' && a <= b) ||
+                            (a >= '0' && a <= '9' && b >= '0' && b <= '9' && a <= b)) {
+                            for (char ch = a; ch <= b; ++ch)
+                                mask |= (1ULL << b64_char_to_idx(ch));
+                        } else if (ib >= 0 && ia <= ib) {
+                            for (int k = ia; k <= ib; ++k)
+                                mask |= (1ULL << k);
+                        } else {
+                            throw std::runtime_error("invalid range in Base64 character class: " + src);
+                        }
+                    } else {
+                        mask |= (1ULL << ia);
+                    }
+                }
+                if (pos >= src.size() || src[pos] != ']')
+                    throw std::runtime_error("unterminated '[' in Base64 pattern: " + src);
+                pos++;
+                mask = expand_b64_case_mask(mask, ignore_case);
+                if (neg)
+                    mask = ~mask;
+                if (mask == 0ULL)
+                    throw std::runtime_error("character class excludes all Base64 symbols: " + src);
+                unit.push_back(mask);
+            } else {
+                const int idx = b64_char_to_idx(c);
+                if (idx < 0)
+                    throw std::runtime_error(std::string("invalid Base64 character '") + c +
+                                             "' in pattern (valid: A-Z, a-z, 0-9, +, /): " + src);
+                pos++;
+                unit.push_back(expand_b64_case_mask(1ULL << idx, ignore_case));
+            }
+
+            size_t rep = 1;
+            if (pos < src.size() && src[pos] == '{') {
+                pos++;
+                if (pos >= src.size() || !std::isdigit(static_cast<unsigned char>(src[pos])))
+                    throw std::runtime_error("expected repeat count after '{' in Base64 pattern: " + src);
+                rep = 0;
+                while (pos < src.size() && std::isdigit(static_cast<unsigned char>(src[pos]))) {
+                    rep = rep * 10 + static_cast<size_t>(src[pos] - '0');
+                    if (rep > 43)
+                        throw std::runtime_error("repeat count exceeds 43 Base64 chars: " + src);
+                    pos++;
+                }
+                if (pos >= src.size() || src[pos] != '}')
+                    throw std::runtime_error("expected '}' after repeat count in Base64 pattern: " + src);
+                pos++;
+                if (rep == 0)
+                    throw std::runtime_error("repeat count {0} is not allowed: " + src);
+            }
+            if (out.size() + unit.size() * rep > 43)
+                throw std::runtime_error("Base64 pattern exceeds 43 characters: " + src);
+            for (size_t r = 0; r < rep; ++r)
+                out.insert(out.end(), unit.begin(), unit.end());
+        }
+        return out;
+    }
+};
+
+static bool finalize_b64_clause(Base64PatternClause &cl) {
+    cl.allowed[42] &= kSshBase64Pos42ValidMask;
+    for (int p = 0; p < 43; ++p) {
+        if (cl.allowed[p] == 0ULL)
+            return false;
+    }
+    cl.word_mask.fill(0u);
+    cl.word_val.fill(0u);
+    cl.class_positions.clear();
+
+    for (int p = 0; p < 43; ++p) {
+        const uint64_t full = (p == 42) ? kSshBase64Pos42ValidMask : ~0ULL;
+        const uint64_t m = cl.allowed[p];
+        if (m == full)
+            continue;
+
+        uint32_t must_one = 0x3Fu;
+        uint32_t must_zero = 0x3Fu;
+        int pop = 0;
+        for (uint64_t tmp = m; tmp != 0; tmp &= (tmp - 1)) {
+            const uint32_t idx = static_cast<uint32_t>(__builtin_ctzll(tmp));
+            must_one &= idx;
+            must_zero &= (~idx & 0x3Fu);
+            pop++;
+        }
+        const uint32_t fixed_mask = (must_one | must_zero) & 0x3Fu;
+        const uint32_t fixed_val = must_one & 0x3Fu;
+
+        if (fixed_mask != 0u) {
+            if (p == 42) {
+                cl.word_mask[7] |= ((fixed_mask >> 2) & 0xFu);
+                cl.word_val[7] |= ((fixed_val >> 2) & 0xFu);
+            } else {
+                const int bit0 = p * 6;
+                const int w0 = bit0 / 32;
+                const int b0 = bit0 % 32;
+                if (b0 <= 26) {
+                    const int sh = 26 - b0;
+                    cl.word_mask[w0] |= (fixed_mask << sh);
+                    cl.word_val[w0] |= (fixed_val << sh);
+                } else {
+                    const int k_hi = 32 - b0;
+                    const int k_lo = 6 - k_hi;
+                    cl.word_mask[w0] |= (fixed_mask >> k_lo);
+                    cl.word_val[w0] |= (fixed_val >> k_lo);
+                    cl.word_mask[w0 + 1] |= ((fixed_mask & ((1u << k_lo) - 1u)) << (32 - k_lo));
+                    cl.word_val[w0 + 1] |= ((fixed_val & ((1u << k_lo) - 1u)) << (32 - k_lo));
+                }
+            }
+        }
+
+        const int n_free_bits =
+            (p == 42 ? 4 : 6) - __builtin_popcount(p == 42 ? (fixed_mask & 0x3Cu) : fixed_mask);
+        if (pop != (1 << n_free_bits))
+            cl.class_positions.push_back(p);
+    }
+
+    bool any_h7_class = false;
+    for (int p : cl.class_positions) {
+        if (p >= 38)
+            any_h7_class = true;
+    }
+    cl.h7_has_guard = (cl.word_mask[7] != 0u) || any_h7_class;
+    cl.h7_exact_only = !any_h7_class;
+    return true;
+}
+
+static std::string b64_sextet_expr(int p) {
+    if (p == 42)
+        return "((h7 & 0xFu) << 2u)";
+    const int bit0 = p * 6;
+    const int w0 = bit0 / 32;
+    const int b0 = bit0 % 32;
+    const std::string hw0 = "h" + std::to_string(w0);
+    if (b0 <= 26) {
+        const int sh = 26 - b0;
+        if (sh == 0)
+            return "(" + hw0 + " & 0x3Fu)";
+        return "((" + hw0 + " >> " + std::to_string(sh) + "u) & 0x3Fu)";
+    }
+    const int k_hi = 32 - b0;
+    const int k_lo = 6 - k_hi;
+    const std::string hw1 = "h" + std::to_string(w0 + 1);
+    return "(((" + hw0 + " & " + hex32((1u << k_hi) - 1u) + ") << " +
+           std::to_string(k_lo) + "u) | (" + hw1 + " >> " + std::to_string(32 - k_lo) + "u))";
+}
+
+static std::string b64_class_membership_expr(uint64_t mask, const std::string &sx) {
+    const uint32_t lo = static_cast<uint32_t>(mask & 0xFFFFFFFFULL);
+    const uint32_t hi = static_cast<uint32_t>(mask >> 32);
+    if (hi == 0u)
+        return "((" + sx + " < 32u) && (((" + hex32(lo) + " >> " + sx + ") & 1u) != 0u))";
+    if (lo == 0u)
+        return "((" + sx + " >= 32u) && (((" + hex32(hi) + " >> (" + sx + " - 32u)) & 1u) != 0u))";
+    return "(((((" + sx + " < 32u) ? (" + hex32(lo) + " >> " + sx + ") : (" +
+           hex32(hi) + " >> (" + sx + " - 32u)))) & 1u) != 0u)";
+}
+
+static ClauseCode emit_b64_clause_swar(const Base64PatternClause &cl) {
+    std::vector<std::string> h7_terms;
+    std::vector<std::string> rest_terms;
+    GuardSummary guard;
+
+    if (cl.word_mask[7] != 0u) {
+        if (cl.word_mask[7] == 0xFFFFFFFFu)
+            h7_terms.push_back("(h7 == " + hex32(cl.word_val[7]) + ")");
+        else
+            h7_terms.push_back("((h7 & " + hex32(cl.word_mask[7]) + ") == " +
+                               hex32(cl.word_val[7]) + ")");
+        guard.lit_mask = cl.word_mask[7];
+        guard.lit_val = cl.word_val[7] & cl.word_mask[7];
+    }
+    for (int w = 0; w < 7; ++w) {
+        if (cl.word_mask[w] != 0u) {
+            const std::string hw = "h" + std::to_string(w);
+            if (cl.word_mask[w] == 0xFFFFFFFFu)
+                rest_terms.push_back("(" + hw + " == " + hex32(cl.word_val[w]) + ")");
+            else
+                rest_terms.push_back("((" + hw + " & " + hex32(cl.word_mask[w]) + ") == " +
+                                     hex32(cl.word_val[w]) + ")");
+        }
+    }
+    for (int p : cl.class_positions) {
+        const std::string expr = b64_class_membership_expr(cl.allowed[p], b64_sextet_expr(p));
+        if (p >= 38) {
+            h7_terms.push_back(expr);
+            guard.extra_terms.insert(expr);
+        } else {
+            rest_terms.push_back(expr);
+        }
+    }
+
+    auto join_and = [](const std::vector<std::string> &v) -> std::string {
+        if (v.empty())
+            return "true";
+        std::ostringstream oss;
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (i > 0)
+                oss << " && ";
+            oss << v[i];
+        }
+        return oss.str();
+    };
+    return {join_and(h7_terms), join_and(rest_terms), std::move(guard)};
+}
+
 } // namespace
 
+bool CompiledPattern::matches_last_word_cpu(uint32_t hw) const {
+    if (base64) {
+        const uint32_t dummy[8] = {0, 0, 0, 0, 0, 0, 0, hw};
+        for (const auto &cl : b64_clauses) {
+            if ((hw & cl.word_mask[7]) != cl.word_val[7])
+                continue;
+            if (cl.h7_exact_only)
+                return true;
+            bool ok = true;
+            for (int p : cl.class_positions) {
+                if (p >= 38) {
+                    const uint32_t sx = extract_b64_sextet(dummy, p);
+                    if (((cl.allowed[p] >> sx) & 1ULL) == 0ULL) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (ok)
+                return true;
+        }
+        return false;
+    }
+
+    const int last_base = (sha256 ? 7 : 4) * 8;
+    uint8_t nib[8];
+    bool unpacked = false;
+
+    for (const auto &cl : clauses) {
+        if ((hw & cl.last_word_mask) != cl.last_word_val)
+            continue;
+        if (cl.last_word_exact_only)
+            return true;
+
+        if (!unpacked) {
+            for (int j = 0; j < 8; j++)
+                nib[j] = static_cast<uint8_t>((hw >> ((7 - j) * 4)) & 0xFu);
+            unpacked = true;
+        }
+        bool ok = true;
+        int var_val[64];
+        for (int i = 0; i < 64; i++)
+            var_val[i] = -1;
+        for (int j = 0; j < 8; j++) {
+            const int pos = last_base + j;
+            const uint8_t d = nib[j];
+            if (!((cl.allowed[pos] >> d) & 1u)) {
+                ok = false;
+                break;
+            }
+            const int vid = cl.var_id[pos];
+            if (vid >= 0) {
+                if (var_val[vid] < 0)
+                    var_val[vid] = d;
+                else if (var_val[vid] != d) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (!ok)
+            continue;
+        for (const auto &st : cl.steps) {
+            if (st.pos >= last_base && st.pos + 1 < last_base + 8) {
+                if (static_cast<int>(nib[st.pos + 1 - last_base]) !=
+                    static_cast<int>(nib[st.pos - last_base]) + st.delta) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (!ok)
+            continue;
+        for (const auto &nq : cl.neq_pairs) {
+            if (nq.first >= last_base && nq.second >= last_base) {
+                if (nib[nq.first - last_base] == nib[nq.second - last_base]) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok)
+            return true;
+    }
+    return false;
+}
+
 bool CompiledPattern::matches_cpu(const uint32_t *h) const {
+    if (base64) {
+        for (const auto &cl : b64_clauses) {
+            if (((h[7] & cl.word_mask[7]) != cl.word_val[7]) ||
+                ((h[0] & cl.word_mask[0]) != cl.word_val[0]) ||
+                ((h[1] & cl.word_mask[1]) != cl.word_val[1]) ||
+                ((h[2] & cl.word_mask[2]) != cl.word_val[2]) ||
+                ((h[3] & cl.word_mask[3]) != cl.word_val[3]) ||
+                ((h[4] & cl.word_mask[4]) != cl.word_val[4]) ||
+                ((h[5] & cl.word_mask[5]) != cl.word_val[5]) ||
+                ((h[6] & cl.word_mask[6]) != cl.word_val[6])) {
+                continue;
+            }
+            bool ok = true;
+            for (int p : cl.class_positions) {
+                const uint32_t sx = extract_b64_sextet(h, p);
+                if (((cl.allowed[p] >> sx) & 1ULL) == 0ULL) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+                return true;
+        }
+        return false;
+    }
+
     const int words = sha256 ? 8 : 5;
     const int n_nibbles = words * 8;
 
@@ -825,31 +1271,235 @@ bool CompiledPattern::matches_cpu(const uint32_t *h) const {
     return false;
 }
 
-Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet) {
-    // Accepted preimages are `tag || 4-octet length || public key packet body`:
-    //   RFC 9580 v6 : 47 bytes (0x9B + 42), one SHA-256 block after padding.
-    //   LibrePGP v5 : 78/81 bytes for Ed448/X448 (0x9A + 73/76), two blocks after padding.
-    // Future PQC subkeys are larger; 48 blocks covers the ML-DSA-87 case (~42 blocks).
-    // A message of n bytes needs n + 1 (0x80) + 8 (bit length) <= n_blocks * 64 bytes.
+bool CompiledPattern::matches_base64(const std::string &b64_in) const {
+    if (!base64)
+        return false;
+    std::string s = b64_in;
+    if (s.rfind("SHA256:", 0) == 0 || s.rfind("sha256:", 0) == 0)
+        s.erase(0, 7);
+    if (s.size() != 43)
+        return false;
+    for (const auto &cl : b64_clauses) {
+        bool ok = true;
+        for (int p = 0; p < 43; ++p) {
+            const int idx = b64_char_to_idx(s[static_cast<size_t>(p)]);
+            if (idx < 0 || ((cl.allowed[p] >> idx) & 1ULL) == 0ULL) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok)
+            return true;
+    }
+    return false;
+}
+
+namespace {
+
+constexpr uint32_t kSha256IV[8] = {
+    0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u, 0xA54FF53Au,
+    0x510E527Fu, 0x9B05688Cu, 0x1F83D9ABu, 0x5BE0CD19u,
+};
+
+constexpr uint32_t kSha256K[64] = {
+    0x428A2F98u, 0x71374491u, 0xB5C0FBCFu, 0xE9B5DBA5u, 0x3956C25Bu, 0x59F111F1u, 0x923F82A4u,
+    0xAB1C5ED5u, 0xD807AA98u, 0x12835B01u, 0x243185BEu, 0x550C7DC3u, 0x72BE5D74u, 0x80DEB1FEu,
+    0x9BDC06A7u, 0xC19BF174u, 0xE49B69C1u, 0xEFBE4786u, 0x0FC19DC6u, 0x240CA1CCu, 0x2DE92C6Fu,
+    0x4A7484AAu, 0x5CB0A9DCu, 0x76F988DAu, 0x983E5152u, 0xA831C66Du, 0xB00327C8u, 0xBF597FC7u,
+    0xC6E00BF3u, 0xD5A79147u, 0x06CA6351u, 0x14292967u, 0x27B70A85u, 0x2E1B2138u, 0x4D2C6DFCu,
+    0x53380D13u, 0x650A7354u, 0x766A0ABBu, 0x81C2C92Eu, 0x92722C85u, 0xA2BFE8A1u, 0xA81A664Bu,
+    0xC24B8B70u, 0xC76C51A3u, 0xD192E819u, 0xD6990624u, 0xF40E3585u, 0x106AA070u, 0x19A4C116u,
+    0x1E376C08u, 0x2748774Cu, 0x34B0BCB5u, 0x391C0CB3u, 0x4ED8AA4Au, 0x5B9CCA4Fu, 0x682E6FF3u,
+    0x748F82EEu, 0x78A5636Fu, 0x84C87814u, 0x8CC70208u, 0x90BEFFFAu, 0xA4506CEBu, 0xBEF9A3F7u,
+    0xC67178F2u,
+};
+
+inline uint32_t host_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
+inline uint32_t host_ch(uint32_t x, uint32_t y, uint32_t z) { return z ^ (x & (y ^ z)); }
+inline uint32_t host_maj(uint32_t x, uint32_t y, uint32_t z) { return (x & y) | (z & (x | y)); }
+inline uint32_t host_big_s0(uint32_t x) {
+    return host_rotr32(x, 2) ^ host_rotr32(x, 13) ^ host_rotr32(x, 22);
+}
+inline uint32_t host_big_s1(uint32_t x) {
+    return host_rotr32(x, 6) ^ host_rotr32(x, 11) ^ host_rotr32(x, 25);
+}
+inline uint32_t host_small_s0(uint32_t x) {
+    return host_rotr32(x, 7) ^ host_rotr32(x, 18) ^ (x >> 3);
+}
+inline uint32_t host_small_s1(uint32_t x) {
+    return host_rotr32(x, 17) ^ host_rotr32(x, 19) ^ (x >> 10);
+}
+
+inline void host_sha256_step(uint32_t &a, uint32_t &b, uint32_t &c, uint32_t &d,
+                             uint32_t &e, uint32_t &f, uint32_t &g, uint32_t &h, uint32_t wk) {
+    const uint32_t t1 = h + host_big_s1(e) + host_ch(e, f, g) + wk;
+    const uint32_t t2 = host_big_s0(a) + host_maj(a, b, c);
+    h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+}
+
+// Evaluates Block 0 up to Round 59 using the constant-folded b0 precomputation.
+inline void host_sha256_block0_r0_59(const Sha256Block0Precomp &b0, uint32_t ts,
+                                     uint32_t &a, uint32_t &b, uint32_t &c, uint32_t &d,
+                                     uint32_t &e, uint32_t &f, uint32_t &g, uint32_t &h,
+                                     uint32_t (&w)[16]) {
+    const uint32_t ts_hi = ts >> 16;
+    const uint32_t ts_lo = ts << 16;
+    const uint32_t t1_1 = b0.r1_t1_base + ts_hi;
+    const uint32_t e2 = kSha256IV[2] + t1_1;
+    const uint32_t a2 = t1_1 + b0.r1_t2;
+    const uint32_t t1_2 =
+        b0.r2_t1_base + ts_lo + host_big_s1(e2) + host_ch(e2, b0.e1, kSha256IV[4]);
+    const uint32_t t2_2 = host_big_s0(a2) + host_maj(a2, b0.a1, kSha256IV[0]);
+
+    a = t1_2 + t2_2;
+    b = a2;
+    c = b0.a1;
+    d = kSha256IV[0];
+    e = kSha256IV[1] + t1_2;
+    f = e2;
+    g = b0.e1;
+    h = kSha256IV[4];
+
+    for (int i = 0; i < 13; i++)
+        host_sha256_step(a, b, c, d, e, f, g, h, b0.wk_3_15[i]);
+
+    const uint32_t w1 = b0.w1_base | ts_hi;
+    const uint32_t w2 = b0.w2_base | ts_lo;
+    w[0] = b0.w_base_16_30[0] + host_small_s0(w1);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[16] + w[0]);
+    w[1] = b0.w_base_16_30[1] + ts_hi + host_small_s0(w2);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[17] + w[1]);
+    w[2] = b0.w_base_16_30[2] + ts_lo + host_small_s1(w[0]);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[18] + w[2]);
+    for (int k = 3; k <= 6; k++) {
+        w[k] = b0.w_base_16_30[k] + host_small_s1(w[k - 2]);
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[16 + k] + w[k]);
+    }
+    for (int k = 7; k <= 14; k++) {
+        w[k] = b0.w_base_16_30[k] + w[k - 7] + host_small_s1(w[k - 2]);
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[16 + k] + w[k]);
+    }
+    w[15] = b0.w15 + host_small_s0(w[0]) + w[8] + host_small_s1(w[13]);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[31] + w[15]);
+
+    for (int i = 32; i < 60; i++) {
+        const uint32_t wi = w[i & 15] + host_small_s1(w[(i - 2) & 15]) + w[(i - 7) & 15] +
+                            host_small_s0(w[(i - 15) & 15]);
+        w[i & 15] = wi;
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + wi);
+    }
+}
+
+inline void host_sha256_tail_60_63_rolling(uint32_t st[8], uint32_t &a, uint32_t &b, uint32_t &c,
+                                           uint32_t &d, uint32_t &e, uint32_t &f, uint32_t &g,
+                                           uint32_t &h, uint32_t (&w)[16]) {
+    for (int i = 60; i < 64; i++) {
+        const uint32_t wi = w[i & 15] + host_small_s1(w[(i - 2) & 15]) + w[(i - 7) & 15] +
+                            host_small_s0(w[(i - 15) & 15]);
+        w[i & 15] = wi;
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + wi);
+    }
+    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+    st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+}
+
+inline void host_sha256_compress_raw(uint32_t st[8], const uint32_t block[16]) {
+    uint32_t w[16];
+    for (int i = 0; i < 16; i++)
+        w[i] = block[i];
+    uint32_t a = st[0], b = st[1], c = st[2], d = st[3];
+    uint32_t e = st[4], f = st[5], g = st[6], h = st[7];
+    for (int i = 0; i < 16; i++)
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + w[i]);
+    for (int i = 16; i < 64; i++) {
+        const uint32_t wi = w[i & 15] + host_small_s1(w[(i - 2) & 15]) + w[(i - 7) & 15] +
+                            host_small_s0(w[(i - 15) & 15]);
+        w[i & 15] = wi;
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + wi);
+    }
+    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+    st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+}
+
+// Evaluates Block 0 Rounds 0..59 in `ssh_rsa_mode` (`exp_val` at bytes 15..18 across W[3] & W[4]).
+inline void host_sha256_block0_ssh_r0_59(const Sha256SearchJob &job, uint32_t exp_val,
+                                         uint32_t &a, uint32_t &b, uint32_t &c, uint32_t &d,
+                                         uint32_t &e, uint32_t &f, uint32_t &g, uint32_t &h,
+                                         uint32_t (&w)[16]) {
+    const Sha256Block0Precomp &b0 = job.b0;
+    a = b0.a1; b = b0.e1; c = b0.r1_t1_base; d = b0.r1_t2;
+    e = b0.r2_t1_base; f = b0.w1_base; g = b0.w2_base; h = b0.w15;
+
+    const uint32_t w3 = job.w[0][3] | (exp_val >> 24);
+    const uint32_t w4 = job.w[0][4] | (exp_val << 8);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[3] + w3);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[4] + w4);
+    for (int i = 0; i < 11; i++)
+        host_sha256_step(a, b, c, d, e, f, g, h, b0.wk_3_15[i]);
+
+    w[0] = b0.wk_3_15[11];
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[16] + w[0]);
+    w[1] = b0.wk_3_15[12];
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[17] + w[1]);
+    w[2] = b0.w_base_16_30[0] + host_small_s0(w3);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[18] + w[2]);
+    w[3] = b0.w_base_16_30[1] + w3 + host_small_s0(w4);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[19] + w[3]);
+    w[4] = b0.w_base_16_30[2] + w4 + host_small_s1(w[2]);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[20] + w[4]);
+    for (int k = 5; k <= 8; k++) {
+        w[k] = b0.w_base_16_30[k - 2] + host_small_s1(w[k - 2]);
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[16 + k] + w[k]);
+    }
+    for (int k = 9; k <= 14; k++) {
+        w[k] = b0.w_base_16_30[k - 2] + w[k - 7] + host_small_s1(w[k - 2]);
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[16 + k] + w[k]);
+    }
+    w[15] = b0.w_base_16_30[13] + w[8] + host_small_s1(w[13]);
+    host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[31] + w[15]);
+
+    for (int i = 32; i < 60; i++) {
+        const uint32_t wi = w[i & 15] + host_small_s1(w[(i - 2) & 15]) + w[(i - 7) & 15] +
+                            host_small_s0(w[(i - 15) & 15]);
+        w[i & 15] = wi;
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + wi);
+    }
+}
+
+// Reads pre-expanded WK[r] for block `blk` (2..12) stored in `job.w[2 + (blk-2)*4 + (r>>4)][r&15]`.
+inline uint32_t ssh_rsa_preexp_wk(const Sha256SearchJob &job, uint32_t blk, int r) {
+    return job.w[2u + (blk - 2u) * 4u + static_cast<uint32_t>(r >> 4)][r & 15];
+}
+
+} // namespace
+
+Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet, bool ssh_rsa_mode) {
+    // Accepted preimages:
+    //   OpenPGP (!ssh_rsa_mode): `tag || 4-octet length || public key packet body` (10..3063 bytes).
+    //   OpenSSH RSA (ssh_rsa_mode): `string "ssh-rsa" || mpint e (4 bytes at 15..18) || mpint n`
+    //                               (2..13 blocks = up to 823 bytes, covering RSA-2048/3072/4096/6144).
     static constexpr size_t kMinPreimage = 10;
-    static constexpr size_t kMaxPreimage = kMaxSha256Blocks * 64 - 9; // 3063
-    if (packet.size() < kMinPreimage || packet.size() > kMaxPreimage)
+    const size_t max_preimage = ssh_rsa_mode ? (13u * 64u - 9u) : (kMaxSha256Blocks * 64u - 9u);
+    if (packet.size() < (ssh_rsa_mode ? 24u : kMinPreimage) || packet.size() > max_preimage)
         throw std::runtime_error(
-            "SHA-256 fingerprint preimage must be " + std::to_string(kMinPreimage) + ".." +
-            std::to_string(kMaxPreimage) +
-            " bytes (RFC 9580 v6: 47, LibrePGP v5 Ed448/X448: 78/81, PQC up to 3063), got " +
-            std::to_string(packet.size()));
+            "SHA-256 fingerprint preimage size out of range (" + std::to_string(packet.size()) +
+            " bytes)");
 
     const size_t n = packet.size();
     const uint32_t n_blocks = static_cast<uint32_t>((n + 9 + 63) / 64);
+    if (ssh_rsa_mode && (n_blocks < 2u || n_blocks > 13u))
+        throw std::runtime_error("ssh-rsa preimage requires 2..13 SHA-256 blocks");
 
     std::array<uint8_t, kMaxSha256Blocks * 64> msg{};
     std::copy(packet.begin(), packet.end(), msg.begin());
 
-    // Zero only the 4-octet creation-time field at preimage offsets 6..9 (both v5 and v6 put
-    // the key version at offset 5). The kernel ORs each candidate timestamp into message
-    // words 1 and 2 (W1 |= ts >> 16, W2 |= ts << 16).
-    msg[6] = msg[7] = msg[8] = msg[9] = 0;
+    if (ssh_rsa_mode) {
+        // Zero the 4-byte RSA public exponent `e` at bytes 15..18 (`W[3] |= e >> 24`, `W[4] |= e << 8`).
+        msg[15] = msg[16] = msg[17] = msg[18] = 0;
+    } else {
+        // Zero the 4-octet creation-time field at preimage offsets 6..9 (`W[1] |= ts >> 16`, `W[2] |= ts << 16`).
+        msg[6] = msg[7] = msg[8] = msg[9] = 0;
+    }
 
     // SHA-256 padding: 0x80 right after the message, zeros, then the 64-bit big-endian
     // bit length in the last 8 bytes of the final block (offset 56 for a single block).
@@ -859,22 +1509,274 @@ Sha256SearchJob build_sha256_search_block(const std::vector<uint8_t> &packet) {
     for (size_t i = 0; i < 8; i++)
         msg[len_off + i] = static_cast<uint8_t>((bit_len >> (56 - 8 * i)) & 0xFFu);
 
-    Sha256SearchJob job{};
-    job.n_blocks = n_blocks;
+    uint32_t raw_w[kMaxSha256Blocks][16] = {};
     for (uint32_t b = 0; b < n_blocks; b++) {
         for (size_t i = 0; i < 16; i++) {
             const size_t o = static_cast<size_t>(b) * 64 + i * 4;
-            job.w[b][i] = (static_cast<uint32_t>(msg[o + 0]) << 24) |
+            raw_w[b][i] = (static_cast<uint32_t>(msg[o + 0]) << 24) |
                           (static_cast<uint32_t>(msg[o + 1]) << 16) |
                           (static_cast<uint32_t>(msg[o + 2]) << 8) |
                           (static_cast<uint32_t>(msg[o + 3]));
         }
     }
+
+    Sha256SearchJob job{};
+    job.n_blocks = n_blocks;
+
+    // Precompute Block 1 full message schedule + round constants (W_1[0..63] + K[0..63]).
+    if (n_blocks >= 2u) {
+        uint32_t w1_exp[64];
+        for (int i = 0; i < 16; i++)
+            w1_exp[i] = raw_w[1][i];
+        for (int i = 16; i < 64; i++)
+            w1_exp[i] = w1_exp[i - 16] + host_small_s1(w1_exp[i - 2]) + w1_exp[i - 7] +
+                        host_small_s0(w1_exp[i - 15]);
+        for (int i = 0; i < 64; i++)
+            job.b1_wk[i] = w1_exp[i] + kSha256K[i];
+    }
+
+    if (ssh_rsa_mode) {
+        for (int i = 0; i < 16; i++)
+            job.w[0][i] = raw_w[0][i];
+        const uint32_t *w0 = job.w[0];
+
+        // Fold constant Rounds 0..2 (`W[0..2]` = `00000007 "ssh-rsa\0"`).
+        uint32_t a = kSha256IV[0], b = kSha256IV[1], c = kSha256IV[2], d = kSha256IV[3];
+        uint32_t e = kSha256IV[4], f = kSha256IV[5], g = kSha256IV[6], h = kSha256IV[7];
+        for (int i = 0; i < 3; i++)
+            host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + w0[i]);
+        job.b0.a1 = a; job.b0.e1 = b; job.b0.r1_t1_base = c; job.b0.r1_t2 = d;
+        job.b0.r2_t1_base = e; job.b0.w1_base = f; job.b0.w2_base = g; job.b0.w15 = h;
+
+        for (int i = 5; i < 16; i++)
+            job.b0.wk_3_15[i - 5] = w0[i] + kSha256K[i];
+        const uint32_t w16 = w0[0] + host_small_s1(w0[14]) + w0[9] + host_small_s0(w0[1]);
+        const uint32_t w17 = w0[1] + host_small_s1(w0[15]) + w0[10] + host_small_s0(w0[2]);
+        job.b0.wk_3_15[11] = w16;
+        job.b0.wk_3_15[12] = w17;
+
+        job.b0.w_base_16_30[0] = w0[2] + w0[11] + host_small_s1(w16);
+        job.b0.w_base_16_30[1] = w0[12] + host_small_s1(w17);
+        job.b0.w_base_16_30[2] = w0[13] + host_small_s0(w0[5]);
+        job.b0.w_base_16_30[3] = w0[5] + host_small_s0(w0[6]) + w0[14];
+        job.b0.w_base_16_30[4] = w0[6] + host_small_s0(w0[7]) + w0[15];
+        job.b0.w_base_16_30[5] = w0[7] + host_small_s0(w0[8]) + w16;
+        job.b0.w_base_16_30[6] = w0[8] + host_small_s0(w0[9]) + w17;
+        for (int k = 9; k <= 14; k++)
+            job.b0.w_base_16_30[k - 2] = w0[k] + host_small_s0(w0[k + 1]);
+        job.b0.w_base_16_30[13] = w0[15] + host_small_s0(w16);
+
+        // Pre-expand full WK[0..63] for Blocks 2..n_blocks-1 into job.w[2 + (blk-2)*4 + (r>>4)][r&15]!
+        for (uint32_t blk = 2; blk < n_blocks; blk++) {
+            uint32_t wb_exp[64];
+            for (int i = 0; i < 16; i++)
+                wb_exp[i] = raw_w[blk][i];
+            for (int i = 16; i < 64; i++)
+                wb_exp[i] = wb_exp[i - 16] + host_small_s1(wb_exp[i - 2]) + wb_exp[i - 7] +
+                            host_small_s0(wb_exp[i - 15]);
+            for (int r = 0; r < 64; r++) {
+                job.w[2u + (blk - 2u) * 4u + static_cast<uint32_t>(r >> 4)][r & 15] =
+                    wb_exp[r] + kSha256K[r];
+            }
+        }
+        return job;
+    }
+
+    for (uint32_t b = 0; b < n_blocks; b++) {
+        for (int i = 0; i < 16; i++)
+            job.w[b][i] = raw_w[b][i];
+    }
+
+    // Precompute Block 0 constant folding (Rounds 0..2, W[3..15]+K[3..15], and W[16..30] bases).
+    const uint32_t *w0 = job.w[0];
+    const uint32_t t1_0 =
+        kSha256IV[7] + host_big_s1(kSha256IV[4]) + host_ch(kSha256IV[4], kSha256IV[5], kSha256IV[6]) +
+        kSha256K[0] + w0[0];
+    const uint32_t t2_0 =
+        host_big_s0(kSha256IV[0]) + host_maj(kSha256IV[0], kSha256IV[1], kSha256IV[2]);
+    job.b0.a1 = t1_0 + t2_0;
+    job.b0.e1 = kSha256IV[3] + t1_0;
+    job.b0.r1_t1_base = kSha256IV[6] + host_big_s1(job.b0.e1) +
+                        host_ch(job.b0.e1, kSha256IV[4], kSha256IV[5]) + kSha256K[1] + w0[1];
+    job.b0.r1_t2 = host_big_s0(job.b0.a1) + host_maj(job.b0.a1, kSha256IV[0], kSha256IV[1]);
+    job.b0.r2_t1_base = kSha256IV[5] + kSha256K[2] + w0[2];
+    job.b0.w1_base = w0[1];
+    job.b0.w2_base = w0[2];
+    job.b0.w15 = w0[15];
+    for (int i = 3; i < 16; i++)
+        job.b0.wk_3_15[i - 3] = w0[i] + kSha256K[i];
+
+    job.b0.w_base_16_30[0] = w0[0] + w0[9] + host_small_s1(w0[14]);
+    job.b0.w_base_16_30[1] = w0[1] + w0[10] + host_small_s1(w0[15]);
+    job.b0.w_base_16_30[2] = w0[2] + host_small_s0(w0[3]) + w0[11];
+    for (int k = 3; k <= 6; k++)
+        job.b0.w_base_16_30[k] = w0[k] + host_small_s0(w0[k + 1]) + w0[k + 9];
+    for (int k = 7; k <= 14; k++)
+        job.b0.w_base_16_30[k] = w0[k] + host_small_s0(w0[k + 1]);
+
     return job;
 }
 
-// True when every clause carries a non-trivial last-word guard, enabling the SHA-1
-// Round-75 Early-Exit (warp __all_sync / MSL simd_all pruning).
+void sha256_eval_precomp_cpu(const Sha256SearchJob &job, uint32_t cand_val, uint32_t out[8],
+                             bool ssh_rsa_mode) {
+    uint32_t st[8] = {kSha256IV[0], kSha256IV[1], kSha256IV[2], kSha256IV[3],
+                      kSha256IV[4], kSha256IV[5], kSha256IV[6], kSha256IV[7]};
+    uint32_t a, b, c, d, e, f, g, h;
+    uint32_t w[16];
+    if (ssh_rsa_mode)
+        host_sha256_block0_ssh_r0_59(job, cand_val, a, b, c, d, e, f, g, h, w);
+    else
+        host_sha256_block0_r0_59(job.b0, cand_val, a, b, c, d, e, f, g, h, w);
+    host_sha256_tail_60_63_rolling(st, a, b, c, d, e, f, g, h, w);
+    if (job.n_blocks >= 2u) {
+        a = st[0]; b = st[1]; c = st[2]; d = st[3];
+        e = st[4]; f = st[5]; g = st[6]; h = st[7];
+        for (int i = 0; i < 64; i++)
+            host_sha256_step(a, b, c, d, e, f, g, h, job.b1_wk[i]);
+        st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+        st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+    }
+    if (ssh_rsa_mode) {
+        for (uint32_t blk = 2; blk < job.n_blocks; blk++) {
+            a = st[0]; b = st[1]; c = st[2]; d = st[3];
+            e = st[4]; f = st[5]; g = st[6]; h = st[7];
+            for (int r = 0; r < 64; r++)
+                host_sha256_step(a, b, c, d, e, f, g, h, ssh_rsa_preexp_wk(job, blk, r));
+            st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+            st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+        }
+    } else {
+        for (uint32_t blk = 2; blk < job.n_blocks; blk++)
+            host_sha256_compress_raw(st, job.w[blk]);
+    }
+    for (int i = 0; i < 8; i++)
+        out[i] = st[i];
+}
+
+bool sha256_eval_and_match_cpu(const Sha256SearchJob &job, uint32_t cand_val,
+                               const CompiledPattern &pattern) {
+    uint32_t st[8] = {kSha256IV[0], kSha256IV[1], kSha256IV[2], kSha256IV[3],
+                      kSha256IV[4], kSha256IV[5], kSha256IV[6], kSha256IV[7]};
+    uint32_t a, b, c, d, e, f, g, h;
+    uint32_t w[16];
+    if (pattern.ssh_rsa_mode)
+        host_sha256_block0_ssh_r0_59(job, cand_val, a, b, c, d, e, f, g, h, w);
+    else
+        host_sha256_block0_r0_59(job.b0, cand_val, a, b, c, d, e, f, g, h, w);
+
+    if (job.n_blocks == 1u) {
+        const uint32_t w60 = w[12] + host_small_s1(w[10]) + w[5] + host_small_s0(w[13]);
+        w[12] = w60;
+        const uint32_t t1_60 = h + host_big_s1(e) + host_ch(e, f, g) + kSha256K[60] + w60;
+        if (pattern.can_early_exit_r60 &&
+            !pattern.matches_last_word_cpu(kSha256IV[7] + d + t1_60))
+            return false;
+        const uint32_t t2_60 = host_big_s0(a) + host_maj(a, b, c);
+        h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;
+        for (int i = 61; i < 64; i++) {
+            const uint32_t wi = w[i & 15] + host_small_s1(w[(i - 2) & 15]) + w[(i - 7) & 15] +
+                                host_small_s0(w[(i - 15) & 15]);
+            w[i & 15] = wi;
+            host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + wi);
+        }
+        st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+        st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+        return pattern.matches_cpu(st);
+    }
+
+    host_sha256_tail_60_63_rolling(st, a, b, c, d, e, f, g, h, w);
+
+    if (job.n_blocks == 2u) {
+        a = st[0]; b = st[1]; c = st[2]; d = st[3];
+        e = st[4]; f = st[5]; g = st[6]; h = st[7];
+        for (int i = 0; i < 60; i++)
+            host_sha256_step(a, b, c, d, e, f, g, h, job.b1_wk[i]);
+        const uint32_t t1_60 = h + host_big_s1(e) + host_ch(e, f, g) + job.b1_wk[60];
+        if (pattern.can_early_exit_r60 &&
+            !pattern.matches_last_word_cpu(st[7] + d + t1_60))
+            return false;
+        const uint32_t t2_60 = host_big_s0(a) + host_maj(a, b, c);
+        h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;
+        for (int i = 61; i < 64; i++)
+            host_sha256_step(a, b, c, d, e, f, g, h, job.b1_wk[i]);
+        st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+        st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+        return pattern.matches_cpu(st);
+    }
+
+    // 3..48 blocks (OpenSSH RSA 2048/3072/4096 uses pre-expanded WK[0..63]; PQC uses raw blocks)
+    a = st[0]; b = st[1]; c = st[2]; d = st[3];
+    e = st[4]; f = st[5]; g = st[6]; h = st[7];
+    for (int i = 0; i < 64; i++)
+        host_sha256_step(a, b, c, d, e, f, g, h, job.b1_wk[i]);
+    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+    st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+
+    if (pattern.ssh_rsa_mode) {
+        for (uint32_t blk = 2; blk + 1 < job.n_blocks; blk++) {
+            a = st[0]; b = st[1]; c = st[2]; d = st[3];
+            e = st[4]; f = st[5]; g = st[6]; h = st[7];
+            for (int r = 0; r < 64; r++)
+                host_sha256_step(a, b, c, d, e, f, g, h, ssh_rsa_preexp_wk(job, blk, r));
+            st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+            st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+        }
+        const uint32_t last_blk = job.n_blocks - 1u;
+        a = st[0]; b = st[1]; c = st[2]; d = st[3];
+        e = st[4]; f = st[5]; g = st[6]; h = st[7];
+        for (int r = 0; r < 60; r++)
+            host_sha256_step(a, b, c, d, e, f, g, h, ssh_rsa_preexp_wk(job, last_blk, r));
+        const uint32_t t1_60 =
+            h + host_big_s1(e) + host_ch(e, f, g) + ssh_rsa_preexp_wk(job, last_blk, 60);
+        if (pattern.can_early_exit_r60 &&
+            !pattern.matches_last_word_cpu(st[7] + d + t1_60))
+            return false;
+        const uint32_t t2_60 = host_big_s0(a) + host_maj(a, b, c);
+        h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;
+        for (int r = 61; r < 64; r++)
+            host_sha256_step(a, b, c, d, e, f, g, h, ssh_rsa_preexp_wk(job, last_blk, r));
+        st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+        st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+        return pattern.matches_cpu(st);
+    }
+
+    for (uint32_t blk = 2; blk + 1 < job.n_blocks; blk++)
+        host_sha256_compress_raw(st, job.w[blk]);
+
+    const uint32_t last_blk = job.n_blocks - 1u;
+    for (int i = 0; i < 16; i++)
+        w[i] = job.w[last_blk][i];
+    a = st[0]; b = st[1]; c = st[2]; d = st[3];
+    e = st[4]; f = st[5]; g = st[6]; h = st[7];
+    for (int i = 0; i < 16; i++)
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + w[i]);
+    for (int i = 16; i < 60; i++) {
+        const uint32_t wi = w[i & 15] + host_small_s1(w[(i - 2) & 15]) + w[(i - 7) & 15] +
+                            host_small_s0(w[(i - 15) & 15]);
+        w[i & 15] = wi;
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + wi);
+    }
+    const uint32_t w60 = w[12] + host_small_s1(w[10]) + w[5] + host_small_s0(w[13]);
+    w[12] = w60;
+    const uint32_t t1_60 = h + host_big_s1(e) + host_ch(e, f, g) + kSha256K[60] + w60;
+    if (pattern.can_early_exit_r60 &&
+        !pattern.matches_last_word_cpu(st[7] + d + t1_60))
+        return false;
+    const uint32_t t2_60 = host_big_s0(a) + host_maj(a, b, c);
+    h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;
+    for (int i = 61; i < 64; i++) {
+        const uint32_t wi = w[i & 15] + host_small_s1(w[(i - 2) & 15]) + w[(i - 7) & 15] +
+                            host_small_s0(w[(i - 15) & 15]);
+        w[i & 15] = wi;
+        host_sha256_step(a, b, c, d, e, f, g, h, kSha256K[i] + wi);
+    }
+    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+    st[4] += e; st[5] += f; st[6] += g; st[7] += h;
+    return pattern.matches_cpu(st);
+}
+
+// True when every clause carries a non-trivial last-word guard, enabling SHA-1
+// Round-75 (`h4`) or SHA-256 Round-60 (`h7`) warp/SIMD-group early exit.
 static bool all_clauses_have_h4_guard(const std::vector<ClauseCode> &codes) {
     if (codes.empty())
         return false;
@@ -885,7 +1787,7 @@ static bool all_clauses_have_h4_guard(const std::vector<ClauseCode> &codes) {
     return true;
 }
 
-// Per-dialect table. Everything that differs between the three kernel languages lives here: the
+// Per-dialect table. Everything that differs between the four kernel languages lives here: the
 // helper-function qualifier, the 64-bit literal suffix, the job/last-chunk/output access prefixes
 // and the handful of structural switches. The emitters below are written once and reach fields
 // through these prefixes, so there is no post-hoc source rewriting.
@@ -899,11 +1801,12 @@ struct KernelDialect {
     const char *out_prefix;  // "out->" (CUDA/MSL) or "out_buf." (GLSL SSBO)
     bool metal;
     bool vulkan;
+    bool slang;
     bool has_u64;           // 64-bit grid-stride counters (Vulkan is pure 32-bit)
-    bool ballot;            // warp/SIMD-group-wide all() for the Round-75 early exit
+    bool ballot;            // warp/SIMD-group-wide all() for the Round-75/60 early exit
     bool flat_sha256_words; // SSBO lays the padded blocks out as a flat u32 w[768]
-    bool inline_last_extra; // GLSL addresses the final extra chunk through the SSBO directly
-    bool cuda_ptx;          // inline PTX LOP3 / funnel shifts (CUDA dialect only)
+    bool inline_last_extra; // GLSL/Slang addresses the final extra chunk directly
+    bool cuda_ptx;          // inline PTX LOP3 / funnel shifts (CUDA & Slang-CUDA)
 
     std::string job(const std::string &member) const { return std::string(job_prefix) + member; }
     std::string last(const std::string &member) const { return std::string(last_prefix) + member; }
@@ -911,7 +1814,7 @@ struct KernelDialect {
     std::string u64lit(const std::string &n) const { return n + u64_suffix; }
 };
 
-// Explicit field assignment (no positional aggregate): 14 flags/strings are too easy to miscount.
+// Explicit field assignment (no positional aggregate): 15 flags/strings are too easy to miscount.
 KernelDialect make_dialect(GpuBackendKind kind) {
     KernelDialect d{};
     d.kind = kind;
@@ -921,7 +1824,7 @@ KernelDialect make_dialect(GpuBackendKind kind) {
     d.job_prefix = "job.";
     d.last_prefix = "last.";
     d.out_prefix = "out->";
-    d.metal = d.vulkan = false;
+    d.metal = d.vulkan = d.slang = false;
     d.has_u64 = true;
     d.ballot = false;
     d.flat_sha256_words = false;
@@ -948,6 +1851,15 @@ KernelDialect make_dialect(GpuBackendKind kind) {
         d.flat_sha256_words = true;
         d.inline_last_extra = true;
         break;
+    case GpuBackendKind::Slang:
+        d.slang = true;
+        d.device_qual = "[ForceInline]";
+        d.u64_suffix = "ULL";
+        d.ballot = true;
+        d.flat_sha256_words = true;
+        d.inline_last_extra = true;
+        d.cuda_ptx = true;
+        break;
     }
     return d;
 }
@@ -956,11 +1868,14 @@ const KernelDialect &dialect_of(GpuBackendKind backend) {
     static const KernelDialect cuda = make_dialect(GpuBackendKind::Cuda);
     static const KernelDialect metal = make_dialect(GpuBackendKind::Metal);
     static const KernelDialect vulkan = make_dialect(GpuBackendKind::Vulkan);
+    static const KernelDialect slang = make_dialect(GpuBackendKind::Slang);
     switch (backend) {
     case GpuBackendKind::Metal:
         return metal;
     case GpuBackendKind::Vulkan:
         return vulkan;
+    case GpuBackendKind::Slang:
+        return slang;
     case GpuBackendKind::Cuda:
         break;
     }
@@ -968,7 +1883,7 @@ const KernelDialect &dialect_of(GpuBackendKind backend) {
 }
 
 // Dual-lane (2-way ILP) SHA-1 round macros. `do_tail` is `while(0)` in the C-family dialects and
-// `while(false)` in GLSL, which rejects an integer loop condition.
+// `while(false)` in GLSL / Slang, which reject an integer loop condition.
 static std::string sha1_round_macros(const char *do_tail) {
     std::ostringstream m;
     m << "\n#define RND0_1(a,b,c,d,e,wk) do { u32 _t = rotl32(a, 5) + lop3_ch(b, c, d) + e + (wk); "
@@ -998,56 +1913,76 @@ static std::string sha1_round_macros(const char *do_tail) {
     return m.str();
 }
 
-// Emits check_h4/check_full in the requested dialect from the shared SWAR clause predicates.
+// Emits check_h4/check_h7 and factored check_full in the requested dialect from the shared SWAR predicates.
 static std::string emit_match_functions(const std::vector<ClauseCode> &clause_codes, bool sha256,
                                         const KernelDialect &d) {
     const std::string qual = d.device_qual;
-    // GLSL has neither (void) casts nor unused-parameter warnings; the cast list is C-family only.
-    const char *const unused_h4 = d.vulkan ? "" : "    (void)h4;\n";
-    const char *const unused_full_v4 = d.vulkan ? "" : "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4;\n";
+    // GLSL & Slang reject `(void)x;` casts; C-family dialects use them to silence unused-param warnings.
+    const bool no_void_cast = d.vulkan || d.slang;
+    const char *const unused_guard =
+        no_void_cast ? "" : (sha256 ? "    (void)h7;\n" : "    (void)h4;\n");
+    const char *const unused_full_v4 =
+        no_void_cast ? "" : "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4;\n";
     const char *const unused_full_v8 =
-        d.vulkan ? "" : "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4; (void)h5; (void)h6; (void)h7;\n";
+        no_void_cast ? "" : "    (void)h0; (void)h1; (void)h2; (void)h3; (void)h4; (void)h5; (void)h6; (void)h7;\n";
     std::ostringstream ss;
-    if (sha256) {
-        // v6 SHA-256: emit one 8-word predicate. SHA-256 has no SHA-1 Round-75 shortcut,
-        // so every clause is evaluated after all 64 rounds.
-        ss << qual << " bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4, u32 h5, u32 h6, u32 h7) {\n";
-        ss << unused_full_v8;
-        for (const auto &cc : clause_codes)
-            ss << "    if ((" << cc.h4_pred << ") && (" << cc.rest_pred << ")) return true;\n";
-        ss << "    return false;\n";
-        ss << "}\n";
-        return ss.str();
-    }
 
-    // v4 SHA-1: emit check_h4(u32 h4) and check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4).
-    // Grouping by identical last-word guard automatically factors common guards
-    // (e.g. multiple patterns ending in y{4}).
+    // Grouping by identical last-word guard (`h4` for SHA-1, `h7` for SHA-256) factors common
+    // trailing guards across multi-pattern unions and powers both Round-75 and Round-60 early exit.
     std::vector<std::string> h4_order;
     std::map<std::string, std::vector<std::string>> grouped_by_h4;
+    std::map<std::string, GuardSummary> guard_by_h4;
     const bool all_have_h4 = all_clauses_have_h4_guard(clause_codes);
 
     for (const auto &cc : clause_codes) {
-        if (grouped_by_h4.find(cc.h4_pred) == grouped_by_h4.end())
+        if (grouped_by_h4.find(cc.h4_pred) == grouped_by_h4.end()) {
             h4_order.push_back(cc.h4_pred);
+            guard_by_h4[cc.h4_pred] = cc.guard;
+        }
         grouped_by_h4[cc.h4_pred].push_back(cc.rest_pred);
     }
 
-    ss << qual << " bool check_h4(u32 h4) {\n";
+    // Prune guard predicates logically subsumed by another guard in the disjunction:
+    // if G_i(h) => G_j(h) for every 32-bit h, then (G_i || G_j) === G_j.
+    // E.g. "x{14}|x{14}.|x{14}.." collapses 3 adjacent-nibble masks down to the single weakest mask.
+    std::vector<std::string> pruned_h4;
+    if (all_have_h4) {
+        pruned_h4.reserve(h4_order.size());
+        for (size_t i = 0; i < h4_order.size(); i++) {
+            const auto &gi = guard_by_h4[h4_order[i]];
+            bool subsumed = false;
+            for (size_t j = 0; j < h4_order.size(); j++) {
+                if (i == j)
+                    continue;
+                const auto &gj = guard_by_h4[h4_order[j]];
+                if (guard_implies(gi, gj) && (!guard_implies(gj, gi) || j < i)) {
+                    subsumed = true;
+                    break;
+                }
+            }
+            if (!subsumed)
+                pruned_h4.push_back(h4_order[i]);
+        }
+    }
+
+    ss << qual << (sha256 ? " bool check_h7(u32 h7) {\n" : " bool check_h4(u32 h4) {\n");
     if (!all_have_h4) {
-        ss << unused_h4 << "    return true;\n";
+        ss << unused_guard << "    return true;\n";
     } else {
-        // Check if multiple distinct h4_preds share a common cheap suffix sub-guard
-        // (such as last 4 nibbles equal: ((h4 ^ (h4 >> 4)) & 0x00000FFFu) == 0u).
-        for (const auto &h4p : h4_order) {
+        for (const auto &h4p : pruned_h4) {
             ss << "    if (" << h4p << ") return true;\n";
         }
         ss << "    return false;\n";
     }
     ss << "}\n\n";
 
-    ss << qual << " bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4) {\n";
-    ss << unused_full_v4;
+    if (sha256) {
+        ss << qual << " bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4, u32 h5, u32 h6, u32 h7) {\n";
+        ss << unused_full_v8;
+    } else {
+        ss << qual << " bool check_full(u32 h0, u32 h1, u32 h2, u32 h3, u32 h4) {\n";
+        ss << unused_full_v4;
+    }
     for (const auto &h4p : h4_order) {
         const auto &rests = grouped_by_h4[h4p];
         bool has_unconditional = false;
@@ -1078,8 +2013,14 @@ static std::string emit_match_functions(const std::vector<ClauseCode> &clause_co
 }
 
 std::string generate_match_functions(GpuBackendKind backend, const CompiledPattern &compiled) {
-    const int n_words = compiled.sha256 ? 8 : 5;
     std::vector<ClauseCode> clause_codes;
+    if (compiled.base64) {
+        clause_codes.reserve(compiled.b64_clauses.size());
+        for (const auto &cl : compiled.b64_clauses)
+            clause_codes.push_back(emit_b64_clause_swar(cl));
+        return emit_match_functions(clause_codes, /*sha256=*/true, dialect_of(backend));
+    }
+    const int n_words = compiled.sha256 ? 8 : 5;
     clause_codes.reserve(compiled.clauses.size());
     for (const auto &cl : compiled.clauses)
         clause_codes.push_back(emit_clause_swar(cl, n_words));
@@ -1092,8 +2033,187 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
 
     CompiledPattern result;
     result.raw_input = input;
-    result.sha256 = opts.sha256;
-    const int n_nibbles = opts.sha256 ? 64 : 40;
+    result.base64 = opts.base64;
+    result.ignore_case = opts.ignore_case;
+    result.ssh_rsa_mode = opts.ssh_rsa_mode;
+    result.sha256 = opts.sha256 || opts.base64;
+
+#if GPG_EARLY_EXIT_MODE == 2
+    const bool allow_early = false;
+#elif GPG_EARLY_EXIT_MODE == 1 || GPG_EARLY_EXIT_MODE == 3
+    const bool allow_early = true;
+#else
+    const bool allow_early = opts.early_exit_r75;
+#endif
+
+    if (opts.base64) {
+        std::string clean = input;
+        if (clean.rfind("SHA256:", 0) == 0 || clean.rfind("sha256:", 0) == 0)
+            clean.erase(0, 7);
+        if (clean.empty())
+            throw std::runtime_error("empty OpenSSH Base64 pattern");
+
+        bool saw_unsatisfiable_pos42 = false;
+        size_t start = 0;
+        while (start <= clean.size()) {
+            const size_t bar = clean.find('|', start);
+            std::string alt = (bar == std::string::npos) ? clean.substr(start)
+                                                         : clean.substr(start, bar - start);
+            if (alt.rfind("SHA256:", 0) == 0 || alt.rfind("sha256:", 0) == 0)
+                alt.erase(0, 7);
+            if (alt.empty())
+                throw std::runtime_error("empty alternative in Base64 pattern: '" + input + "'");
+
+            auto add_b64_placement = [&](const std::vector<std::pair<int, uint64_t>> &pl) {
+                Base64PatternClause cl;
+                cl.allowed.fill(~0ULL);
+                cl.allowed[42] = kSshBase64Pos42ValidMask;
+                for (const auto &kv : pl) {
+                    if (kv.first < 0 || kv.first >= 43)
+                        throw std::runtime_error("Base64 pattern exceeds 43 characters: " + alt);
+                    cl.allowed[static_cast<size_t>(kv.first)] &= kv.second;
+                }
+                if (finalize_b64_clause(cl))
+                    result.b64_clauses.push_back(std::move(cl));
+                else
+                    saw_unsatisfiable_pos42 = true;
+            };
+
+            if (alt.size() >= 2 && alt.front() == '*' && alt.back() == '*') {
+                const std::string body = alt.substr(1, alt.size() - 2);
+                if (body.empty() || body.find('*') != std::string::npos)
+                    throw std::runtime_error("invalid '*...*' substring Base64 pattern: " + alt);
+                B64SeqParser parser{body, 0, opts.ignore_case};
+                const auto masks = parser.parse_seq(false);
+                if (masks.empty() || masks.size() > 43)
+                    throw std::runtime_error("invalid substring length in Base64 pattern: " + alt);
+                for (int off = 0; off <= 43 - static_cast<int>(masks.size()); ++off) {
+                    std::vector<std::pair<int, uint64_t>> pl;
+                    pl.reserve(masks.size());
+                    for (size_t i = 0; i < masks.size(); ++i)
+                        pl.emplace_back(off + static_cast<int>(i), masks[i]);
+                    add_b64_placement(pl);
+                }
+            } else {
+                bool anchor_start = false;
+                bool anchor_end = false;
+                std::string body = alt;
+                if (!body.empty() && body.front() == '^') {
+                    anchor_start = true;
+                    body.erase(body.begin());
+                }
+                if (!body.empty() && body.back() == '$') {
+                    anchor_end = true;
+                    body.pop_back();
+                }
+                if (!anchor_start && !anchor_end)
+                    anchor_end = true;
+
+                const size_t star = body.find('*');
+                if (star != std::string::npos) {
+                    if (body.find('*', star + 1) != std::string::npos)
+                        throw std::runtime_error("at most one '*' wildcard is allowed per clause: " + alt);
+                    if (star == 0 && anchor_start)
+                        throw std::runtime_error("invalid anchor combination '^*pat': " + alt);
+                    if (star + 1 == body.size() && anchor_end)
+                        throw std::runtime_error("invalid anchor combination 'pat*$': " + alt);
+                    const std::string pre_s = body.substr(0, star);
+                    const std::string suf_s = body.substr(star + 1);
+                    if (pre_s.empty() && suf_s.empty())
+                        throw std::runtime_error("bare '*' wildcard matches everything: " + alt);
+                    B64SeqParser p1{pre_s, 0, opts.ignore_case}, p2{suf_s, 0, opts.ignore_case};
+                    const auto pre = p1.parse_seq(false);
+                    const auto suf = p2.parse_seq(false);
+                    if (pre.size() + suf.size() > 43)
+                        throw std::runtime_error("prefix + suffix exceeds 43 Base64 chars: " + alt);
+                    std::vector<std::pair<int, uint64_t>> pl;
+                    for (size_t i = 0; i < pre.size(); ++i)
+                        pl.emplace_back(static_cast<int>(i), pre[i]);
+                    for (size_t i = 0; i < suf.size(); ++i)
+                        pl.emplace_back(43 - static_cast<int>(suf.size()) + static_cast<int>(i), suf[i]);
+                    add_b64_placement(pl);
+                } else {
+                    B64SeqParser parser{body, 0, opts.ignore_case};
+                    const auto masks = parser.parse_seq(false);
+                    if (masks.empty())
+                        throw std::runtime_error("Base64 pattern clause matches zero characters: " + alt);
+                    if (anchor_start && anchor_end && masks.size() != 43)
+                        throw std::runtime_error(
+                            "exact ^...$ Base64 pattern must be 43 characters (got " +
+                            std::to_string(masks.size()) + "): " + alt);
+                    const int off = anchor_start ? 0 : (43 - static_cast<int>(masks.size()));
+                    std::vector<std::pair<int, uint64_t>> pl;
+                    pl.reserve(masks.size());
+                    for (size_t i = 0; i < masks.size(); ++i)
+                        pl.emplace_back(off + static_cast<int>(i), masks[i]);
+                    add_b64_placement(pl);
+                }
+            }
+
+            if (bar == std::string::npos)
+                break;
+            start = bar + 1;
+        }
+
+        if (result.b64_clauses.empty()) {
+            if (saw_unsatisfiable_pos42) {
+                throw std::runtime_error(
+                    "impossible 43rd Base64 character in suffix pattern '" + input +
+                    "': a 256-bit SHA-256 digest leaves 4 bits + 2 zero pad bits in the final char, "
+                    "so only 'AEIMQUYcgkosw048' can appear at the end (tip: use '^" + clean +
+                    "' for prefix match or '" + clean + ".' to match one char before the tail)");
+            }
+            throw std::runtime_error("Base64 pattern produced no valid clauses: " + input);
+        }
+
+        std::vector<ClauseCode> clause_codes;
+        clause_codes.reserve(result.b64_clauses.size());
+        for (const auto &cl : result.b64_clauses)
+            clause_codes.push_back(emit_b64_clause_swar(cl));
+        result.cuda_match_functions =
+            emit_match_functions(clause_codes, /*sha256=*/true, dialect_of(GpuBackendKind::Cuda));
+        result.can_early_exit_r75 = false;
+        result.can_early_exit_r60 = allow_early && all_clauses_have_h4_guard(clause_codes);
+
+        double log_miss = 0.0;
+        bool guaranteed_hit = false;
+        for (const auto &cl : result.b64_clauses) {
+            double pc = 1.0;
+            for (int i = 0; i < 42; ++i)
+                pc *= static_cast<double>(__builtin_popcountll(cl.allowed[i])) / 64.0;
+            pc *= static_cast<double>(__builtin_popcountll(cl.allowed[42] & kSshBase64Pos42ValidMask)) / 16.0;
+            if (pc >= 1.0) {
+                guaranteed_hit = true;
+                break;
+            }
+            if (pc > 0.0)
+                log_miss += std::log1p(-pc);
+        }
+        double p_est = guaranteed_hit ? 1.0 : -std::expm1(log_miss);
+        if (p_est > 1e-2 && result.b64_clauses.size() > 1) {
+            SplitMix64 rng;
+            constexpr int SAMPLES = 200000;
+            int hits = 0;
+            for (int s = 0; s < SAMPLES; s++) {
+                const uint64_t r0 = rng.next(), r1 = rng.next(), r2 = rng.next(), r3 = rng.next();
+                const uint32_t h[8] = {
+                    static_cast<uint32_t>(r0), static_cast<uint32_t>(r0 >> 32),
+                    static_cast<uint32_t>(r1), static_cast<uint32_t>(r1 >> 32),
+                    static_cast<uint32_t>(r2), static_cast<uint32_t>(r2 >> 32),
+                    static_cast<uint32_t>(r3), static_cast<uint32_t>(r3 >> 32),
+                };
+                if (result.matches_cpu(h))
+                    hits++;
+            }
+            if (hits >= 20)
+                p_est = static_cast<double>(hits) / static_cast<double>(SAMPLES);
+        }
+        result.estimated_hit_probability = p_est;
+        result.estimated_difficulty_bits = (p_est > 0.0) ? -std::log2(p_est) : 256.0;
+        return result;
+    }
+
+    const int n_nibbles = result.sha256 ? 64 : 40;
     const int n_words = n_nibbles / 8;
 
     // Split by '|'
@@ -1208,22 +2328,52 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
     // Compile all clauses into SWAR predicates. The CUDA-dialect copy is cached in the
     // CompiledPattern for backwards compatibility; generate_match_functions() re-emits the
     // same predicates for whichever backend is active.
+    // Populate fast trailing-word literal masks for CPU Round-60 / Round-75 early exit.
+    const int last_base = (n_words - 1) * 8;
+    for (auto &cl : result.clauses) {
+        uint32_t mask = 0;
+        uint32_t val = 0;
+        bool exact_only = true;
+        for (int j = 0; j < 8; j++) {
+            const int pos = last_base + j;
+            const uint16_t m = cl.allowed[pos];
+            const int sh = (7 - j) * 4;
+            if (__builtin_popcount(m) == 1) {
+                mask |= (0xFu << sh);
+                val |= (static_cast<uint32_t>(__builtin_ctz(m)) << sh);
+            } else if (m != 0xFFFFu) {
+                exact_only = false;
+            }
+            if (cl.var_id[pos] >= 0) {
+                for (int k = j + 1; k < 8; k++) {
+                    if (cl.var_id[last_base + k] == cl.var_id[pos])
+                        exact_only = false;
+                }
+            }
+        }
+        for (const auto &st : cl.steps) {
+            if (st.pos >= last_base && st.pos + 1 < last_base + 8)
+                exact_only = false;
+        }
+        for (const auto &nq : cl.neq_pairs) {
+            if (nq.first >= last_base && nq.second >= last_base)
+                exact_only = false;
+        }
+        cl.last_word_mask = mask;
+        cl.last_word_val = val;
+        cl.last_word_exact_only = exact_only;
+    }
+
     std::vector<ClauseCode> clause_codes;
     clause_codes.reserve(result.clauses.size());
     for (const auto &cl : result.clauses)
         clause_codes.push_back(emit_clause_swar(cl, n_words));
 
     result.cuda_match_functions =
-        emit_match_functions(clause_codes, opts.sha256, dialect_of(GpuBackendKind::Cuda));
-#if GPG_EARLY_EXIT_MODE == 2
-    const bool allow_r75 = false;
-#elif GPG_EARLY_EXIT_MODE == 1 || GPG_EARLY_EXIT_MODE == 3
-    const bool allow_r75 = true;
-#else
-    const bool allow_r75 = opts.early_exit_r75;
-#endif
-    result.can_early_exit_r75 =
-        allow_r75 && !opts.sha256 && all_clauses_have_h4_guard(clause_codes);
+        emit_match_functions(clause_codes, result.sha256, dialect_of(GpuBackendKind::Cuda));
+    const bool all_have_guard = all_clauses_have_h4_guard(clause_codes);
+    result.can_early_exit_r75 = allow_early && !result.sha256 && all_have_guard;
+    result.can_early_exit_r60 = allow_early && result.sha256 && all_have_guard;
 
     // Estimate overall hit probability using log1p/expm1 so patterns >= 53 bits (down to 2^-160/2^-256)
     // never suffer IEEE-754 catastrophic cancellation to 0.0.
@@ -1239,9 +2389,9 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
             log_miss += std::log1p(-pc);
     }
     double p_est = guaranteed_hit ? 1.0 : -std::expm1(log_miss);
-    if (p_est > 1e-4 && result.clauses.size() > 1) {
-        // Quick Monte Carlo refinement for overlapping easy patterns.
-        // The v4 branch keeps the original three-draw sequence; v6 draws four 64-bit words.
+    if (p_est > 1e-2 && result.clauses.size() > 1) {
+        // Quick Monte Carlo refinement for high-probability overlapping clauses (>= ~2,000
+        // expected hits over 200k samples keeps relative sampling error under ~2.2%).
         SplitMix64 rng;
         constexpr int SAMPLES = 200000;
         int hits = 0;
@@ -1271,7 +2421,7 @@ CompiledPattern compile_pattern_spec(const std::string &input, const PatternComp
             p_est = static_cast<double>(hits) / static_cast<double>(SAMPLES);
     }
     result.estimated_hit_probability = p_est;
-    result.estimated_difficulty_bits = (p_est > 0.0) ? -std::log2(p_est) : (opts.sha256 ? 256.0 : 160.0);
+    result.estimated_difficulty_bits = (p_est > 0.0) ? -std::log2(p_est) : (result.sha256 ? 256.0 : 160.0);
 
     return result;
 }
@@ -1302,23 +2452,45 @@ std::string load_pattern_file(const std::string &path) {
     return combined;
 }
 
-// Generates the SHA-256 fused kernel source for RFC 9580 v6 (one 64-byte block) and
-// LibrePGP v5 (two blocks) fingerprint preimages. KernelJobArgs carries the padded message
-// blocks; `n_blocks` selects how many are compressed at run time, so the emitted source is
-// the same for n_chunk 1 and 2. Creation-time bytes 6..9 are zero in W1/W2 of block 0 and
-// each candidate creation time is ORed in (W1 |= ts >> 16, W2 |= ts << 16).
-//
-// Every dialect shares the exact round/schedule body; only the primitives (rotate vs
-// __funnelshift/ptx), address-space qualifiers, atomics and grid-stride counters differ. The
-// 1-way structure matches the proven CUDA SHA-256 kernel (temporal-hash workloads do not
-// benefit from 2-way ILP here), and tests/test_all.cpp executes every dialect against
-// libgcrypt ground truth. Vulkan receives the job through an std430 storage buffer with a flat
-// `u32 w[768]` layout.
+// Generates the SHA-256 fused kernel source for RFC 9580 v6 (1 block), LibrePGP v5 (2 blocks),
+// and multi-block PQC preimages (up to 48 blocks):
+//   - Block 0: CPU constant-folded Rounds 0..2, pre-added W[3..15]+K[3..15], and precomputed
+//     W[16..30] schedule bases (eliminates 15 sigma0/sigma1 calls and ~165 ALU ops per hash,
+//     with zero initial w[0..15] copy loop).
+//   - Block 1: CPU pre-expanded b1_wk[0..63] = W_1[0..63] + K[0..63] (zero GPU schedule expansion
+//     for LibrePGP v5 Ed448/Cv448 and block 1 of PQC keys).
+//   - Final Block Round-60 `h7` Early-Exit: `st7_final = st7_in + d + t1_60` is exact 3.5 rounds
+//     early; warp/SIMD-group/subgroup ballot pruning skips `t2_60` and Rounds 61..63.
 static std::string generate_sha256_fused_kernel(const KernelDialect &d,
                                                 const CompiledPattern &compiled,
                                                 uint32_t n_chunk) {
     const bool metal = d.metal;
     const bool vulkan = d.vulkan;
+    const bool slang = d.slang;
+    const bool flat = vulkan || slang;
+    const bool ssh_rsa = compiled.ssh_rsa_mode;
+#if GPG_EARLY_EXIT_MODE == 3
+    const bool thread_early_exit = true;
+#else
+    const bool thread_early_exit = false;
+#endif
+    const bool use_r60 =
+        compiled.can_early_exit_r60 && (thread_early_exit || d.ballot);
+    const bool use_r60_ballot = use_r60 && !thread_early_exit && d.ballot;
+
+    auto b0f = [&](const std::string &field) -> std::string {
+        return flat ? ("job.b0_" + field) : d.job("b0." + field);
+    };
+    auto ssh_wk_expr = [&](const std::string &blk_expr, int r) -> std::string {
+        const std::string r_hi = std::to_string(r >> 4);
+        const std::string r_lo = std::to_string(r & 15);
+        if (flat) {
+            return "job.w[(2u + (" + blk_expr + " - 2u) * 4u + " + r_hi + "u) * 16u + " + r_lo +
+                   "u]";
+        }
+        return d.job("w[2u + (" + blk_expr + " - 2u) * 4u + " + r_hi + "u][" + r_lo + "]");
+    };
+
     std::ostringstream ss;
     if (metal) {
         ss << R"MSL(
@@ -1331,7 +2503,15 @@ typedef ulong u64;
 static inline u32 rotr32(u32 x, u32 n) {
     return rotate(x, 32u - n);
 }
-
+)MSL";
+        if (use_r60_ballot) {
+            ss << R"MSL(
+static inline bool warp_all(bool cond) {
+    return simd_all(cond);
+}
+)MSL";
+        }
+        ss << R"MSL(
 constant constexpr u32 MAX_MATCHES = 64u;
 
 constant constexpr u32 SHA256_IV0 = 0x6A09E667u;
@@ -1348,19 +2528,32 @@ struct MatchBuffer {
     uint offsets[MAX_MATCHES];
 };
 
-// Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
-struct KernelJobArgs {
-    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
-    u32 w[48][16];   // big-endian words of up to 48 padded 64-byte message blocks
+struct Sha256Block0PrecompArgs {
+    u32 a1;
+    u32 e1;
+    u32 r1_t1_base;
+    u32 r1_t2;
+    u32 r2_t1_base;
+    u32 w1_base;
+    u32 w2_base;
+    u32 w15;
+    u32 wk_3_15[13];
+    u32 w_base_16_30[15];
 };
 
-// Host-side DispatchParams: base_time + window size (buffer 1).
+// Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp (3,476 bytes).
+struct KernelJobArgs {
+    u32 n_blocks;
+    Sha256Block0PrecompArgs b0;
+    u32 b1_wk[64];
+    u32 w[48][16];
+};
+
 struct DispatchParams {
     u32 base_time;
     u32 total_offsets;
 };
-)MSL";
-        ss << R"MSL(
+
 static inline u32 sha256_ch(u32 x, u32 y, u32 z) {
     return z ^ (x & (y ^ z));
 }
@@ -1386,9 +2579,10 @@ static inline u32 sha256_small_sigma1(u32 x) {
 }
 )MSL";
     } else if (vulkan) {
+        ss << "#version 450\n";
+        if (use_r60_ballot)
+            ss << "#extension GL_KHR_shader_subgroup_vote : require\n";
         ss << R"GLSL(
-#version 450
-
 #define u32 uint
 
 layout(local_size_x_id = 0) in;
@@ -1404,14 +2598,23 @@ const u32 SHA256_IV5 = 0x9B05688Cu;
 const u32 SHA256_IV6 = 0x1F83D9ABu;
 const u32 SHA256_IV7 = 0x5BE0CD19u;
 
-// std430 SSBO layout. Must stay layout-identical to Sha256SearchJob: `w[48][16]` is flattened
-// so the shader needs no nested-array indexing (block b = w[b*16 .. b*16+15]).
+// Flat std430 SSBO layout matching Sha256SearchJob byte-for-byte (3,476 bytes).
 struct KernelJobArgs {
-    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
-    u32 w[768];     // big-endian words of up to 48 padded 64-byte message blocks
+    u32 n_blocks;
+    u32 b0_a1;
+    u32 b0_e1;
+    u32 b0_r1_t1_base;
+    u32 b0_r1_t2;
+    u32 b0_r2_t1_base;
+    u32 b0_w1_base;
+    u32 b0_w2_base;
+    u32 b0_w15;
+    u32 b0_wk_3_15[13];
+    u32 b0_w_base_16_30[15];
+    u32 b1_wk[64];
+    u32 w[768];
 };
 
-// 8-byte push constant: base_time + window size.
 layout(push_constant) uniform PushConstants {
     u32 base_time;
     u32 total_offsets;
@@ -1433,32 +2636,166 @@ u32 sha256_maj(u32 x, u32 y, u32 z) {
 }
 
 u32 sha256_big_sigma0(u32 x) {
-    return rotr32(x, 2) ^ rotr32(x, 13) ^ rotr32(x, 22);
+    return rotr32(x, 2u) ^ rotr32(x, 13u) ^ rotr32(x, 22u);
 }
 
 u32 sha256_big_sigma1(u32 x) {
-    return rotr32(x, 6) ^ rotr32(x, 11) ^ rotr32(x, 25);
+    return rotr32(x, 6u) ^ rotr32(x, 11u) ^ rotr32(x, 25u);
 }
 
 u32 sha256_small_sigma0(u32 x) {
-    return rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3);
+    return rotr32(x, 7u) ^ rotr32(x, 18u) ^ (x >> 3u);
 }
 
 u32 sha256_small_sigma1(u32 x) {
-    return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
+    return rotr32(x, 17u) ^ rotr32(x, 19u) ^ (x >> 10u);
 }
 )GLSL";
+        if (use_r60_ballot) {
+            ss << "\nbool warp_all(bool cond) { return subgroupAll(cond); }\n";
+        }
+    } else if (slang) {
+        ss << R"SLANG(
+typedef uint u32;
+typedef uint64_t u64;
+
+static const u32 MAX_MATCHES = 64u;
+
+static const u32 SHA256_IV0 = 0x6A09E667u;
+static const u32 SHA256_IV1 = 0xBB67AE85u;
+static const u32 SHA256_IV2 = 0x3C6EF372u;
+static const u32 SHA256_IV3 = 0xA54FF53Au;
+static const u32 SHA256_IV4 = 0x510E527Fu;
+static const u32 SHA256_IV5 = 0x9B05688Cu;
+static const u32 SHA256_IV6 = 0x1F83D9ABu;
+static const u32 SHA256_IV7 = 0x5BE0CD19u;
+
+struct MatchBuffer {
+    u32 count;
+    u32 offsets[MAX_MATCHES];
+};
+
+// Flat std430 layout matching Sha256SearchJob byte-for-byte (3,476 bytes).
+struct KernelJobArgs {
+    u32 n_blocks;
+    u32 b0_a1;
+    u32 b0_e1;
+    u32 b0_r1_t1_base;
+    u32 b0_r1_t2;
+    u32 b0_r2_t1_base;
+    u32 b0_w1_base;
+    u32 b0_w2_base;
+    u32 b0_w15;
+    u32 b0_wk_3_15[13];
+    u32 b0_w_base_16_30[15];
+    u32 b1_wk[64];
+    u32 w[768];
+};
+
+struct DispatchParams {
+    u32 base_time;
+    u32 total_offsets;
+    u32 grid_stride;
+};
+
+StructuredBuffer<KernelJobArgs> job_buf;
+ConstantBuffer<DispatchParams> params;
+RWStructuredBuffer<MatchBuffer> out_buf;
+
+[ForceInline] u32 rotr32(u32 x, u32 n) {
+    return (x >> n) | (x << (32u - n));
+}
+
+[ForceInline] u32 sha256_ch(u32 x, u32 y, u32 z) {
+    return z ^ (x & (y ^ z));
+}
+
+[ForceInline] u32 sha256_maj(u32 x, u32 y, u32 z) {
+    return (x & y) | (z & (x | y));
+}
+
+[ForceInline] u32 sha256_big_sigma0(u32 x) {
+    return rotr32(x, 2u) ^ rotr32(x, 13u) ^ rotr32(x, 22u);
+}
+
+[ForceInline] u32 sha256_big_sigma1(u32 x) {
+    return rotr32(x, 6u) ^ rotr32(x, 11u) ^ rotr32(x, 25u);
+}
+
+[ForceInline] u32 sha256_small_sigma0(u32 x) {
+    return rotr32(x, 7u) ^ rotr32(x, 18u) ^ (x >> 3u);
+}
+
+[ForceInline] u32 sha256_small_sigma1(u32 x) {
+    return rotr32(x, 17u) ^ rotr32(x, 19u) ^ (x >> 10u);
+}
+)SLANG";
+        if (use_r60_ballot) {
+            ss << "\n[ForceInline] bool warp_all(bool cond) { return WaveActiveAllTrue(cond); }\n";
+        }
     } else {
-        // CUDA SHA-256 prologue: the path uses no PTX (rotate is a shift pair,
-        // CH/MAJ are plain bitwise logic).
         ss << R"CUDA(
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
+#ifndef CPU_SHIM_MODE
+)CUDA";
+#if !GPG_CUDA_USE_FUNNEL
+        ss << R"CUDA(__device__ __forceinline__ u32 rotr32(u32 x, u32 n) {
+    return (x >> n) | (x << (32u - n));
+}
+)CUDA";
+#else
+        ss << R"CUDA(__device__ __forceinline__ u32 rotr32(u32 x, u32 n) {
+    return __funnelshift_r(x, x, n);
+}
+)CUDA";
+#endif
+#if !GPG_CUDA_USE_LOP3
+        ss << R"CUDA(
+__device__ __forceinline__ u32 lop3_ch(u32 x, u32 y, u32 z) {
+    return z ^ (x & (y ^ z));
+}
+__device__ __forceinline__ u32 lop3_xor3(u32 a, u32 b, u32 c) {
+    return a ^ b ^ c;
+}
+__device__ __forceinline__ u32 lop3_maj(u32 x, u32 y, u32 z) {
+    return (x & y) | (z & (x | y));
+}
+)CUDA";
+#else
+        ss << R"CUDA(
+__device__ __forceinline__ u32 lop3_ch(u32 x, u32 y, u32 z) {
+    u32 r;
+    asm("lop3.b32 %0, %1, %2, %3, 0xCA;" : "=r"(r) : "r"(x), "r"(y), "r"(z));
+    return r;
+}
+__device__ __forceinline__ u32 lop3_xor3(u32 a, u32 b, u32 c) {
+    u32 r;
+    asm("lop3.b32 %0, %1, %2, %3, 0x96;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
+    return r;
+}
+__device__ __forceinline__ u32 lop3_maj(u32 x, u32 y, u32 z) {
+    u32 r;
+    asm("lop3.b32 %0, %1, %2, %3, 0xE8;" : "=r"(r) : "r"(x), "r"(y), "r"(z));
+    return r;
+}
+)CUDA";
+#endif
+        ss << R"CUDA(#else
 __device__ __forceinline__ u32 rotr32(u32 x, u32 n) {
     return (x >> n) | (x << (32u - n));
 }
-
+#endif
+)CUDA";
+        if (use_r60_ballot) {
+            ss << R"CUDA(
+__device__ __forceinline__ bool warp_all(bool cond) {
+    return __all_sync(0xffffffffu, cond) != 0;
+}
+)CUDA";
+        }
+        ss << R"CUDA(
 static constexpr u32 MAX_MATCHES = 64u;
 
 static constexpr u32 SHA256_IV0 = 0x6A09E667u;
@@ -1475,124 +2812,126 @@ struct MatchBuffer {
     u32 offsets[MAX_MATCHES];
 };
 
-// Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp.
+struct Sha256Block0PrecompArgs {
+    u32 a1;
+    u32 e1;
+    u32 r1_t1_base;
+    u32 r1_t2;
+    u32 r2_t1_base;
+    u32 w1_base;
+    u32 w2_base;
+    u32 w15;
+    u32 wk_3_15[13];
+    u32 w_base_16_30[15];
+};
+
+// Must stay layout-identical to Sha256SearchJob in pattern_compiler.hpp (3,476 bytes < 4 KiB).
 struct KernelJobArgs {
-    u32 n_blocks;   // 1..48 padded blocks (v6=1, v5=2; PQC up to ~42)
-    u32 w[48][16];   // big-endian words of up to 48 padded 64-byte message blocks
+    u32 n_blocks;
+    Sha256Block0PrecompArgs b0;
+    u32 b1_wk[64];
+    u32 w[48][16];
 };
 
 __device__ __forceinline__ u32 sha256_ch(u32 x, u32 y, u32 z) {
-    return z ^ (x & (y ^ z));
+    return lop3_ch(x, y, z);
 }
 
 __device__ __forceinline__ u32 sha256_maj(u32 x, u32 y, u32 z) {
-    return (x & y) | (z & (x | y));
+    return lop3_maj(x, y, z);
 }
 
 __device__ __forceinline__ u32 sha256_big_sigma0(u32 x) {
-    return rotr32(x, 2) ^ rotr32(x, 13) ^ rotr32(x, 22);
+    return lop3_xor3(rotr32(x, 2u), rotr32(x, 13u), rotr32(x, 22u));
 }
 
 __device__ __forceinline__ u32 sha256_big_sigma1(u32 x) {
-    return rotr32(x, 6) ^ rotr32(x, 11) ^ rotr32(x, 25);
+    return lop3_xor3(rotr32(x, 6u), rotr32(x, 11u), rotr32(x, 25u));
 }
 
 __device__ __forceinline__ u32 sha256_small_sigma0(u32 x) {
-    return rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3);
+    return lop3_xor3(rotr32(x, 7u), rotr32(x, 18u), x >> 3u);
 }
 
 __device__ __forceinline__ u32 sha256_small_sigma1(u32 x) {
-    return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
+    return lop3_xor3(rotr32(x, 17u), rotr32(x, 19u), x >> 10u);
 }
 )CUDA";
     }
 
-    ss << R"K(
-// Compresses one 64-byte block (w[0..15], destroyed by the schedule expansion) into the
-// chaining state st[0..7]: st += working, exactly as SHA-256's feed-forward prescribes, so
-// consecutive calls chain across blocks.
-)K";
+    // Shared SHA-256 round constants table.
     if (vulkan) {
-        // GLSL 4.50: inout array parameters and array constructors instead of brace init.
-        ss << "void sha256_compress(inout u32 st[8], inout u32 w[16]) {\n";
-        ss << "    const u32 SHA256_K[64] = u32[64](\n";
+        ss << "\nconst u32 SHA256_K[64] = u32[64](\n";
+    } else if (metal) {
+        ss << "\nconstant constexpr u32 SHA256_K[64] = {\n";
+    } else if (slang) {
+        ss << "\nstatic const u32 SHA256_K[64] = {\n";
     } else {
-        ss << d.device_qual << " void sha256_compress(u32 (&st)[8], u32 (&w)[16]) {\n";
-        ss << "    constexpr u32 SHA256_K[64] = {\n";
+        ss << "\nstatic constexpr u32 SHA256_K[64] = {\n";
     }
-    ss << R"K(
-        0x428A2F98u, 0x71374491u, 0xB5C0FBCFu, 0xE9B5DBA5u,
-        0x3956C25Bu, 0x59F111F1u, 0x923F82A4u, 0xAB1C5ED5u,
-        0xD807AA98u, 0x12835B01u, 0x243185BEu, 0x550C7DC3u,
-        0x72BE5D74u, 0x80DEB1FEu, 0x9BDC06A7u, 0xC19BF174u,
-        0xE49B69C1u, 0xEFBE4786u, 0x0FC19DC6u, 0x240CA1CCu,
-        0x2DE92C6Fu, 0x4A7484AAu, 0x5CB0A9DCu, 0x76F988DAu,
-        0x983E5152u, 0xA831C66Du, 0xB00327C8u, 0xBF597FC7u,
-        0xC6E00BF3u, 0xD5A79147u, 0x06CA6351u, 0x14292967u,
-        0x27B70A85u, 0x2E1B2138u, 0x4D2C6DFCu, 0x53380D13u,
-        0x650A7354u, 0x766A0ABBu, 0x81C2C92Eu, 0x92722C85u,
-        0xA2BFE8A1u, 0xA81A664Bu, 0xC24B8B70u, 0xC76C51A3u,
-        0xD192E819u, 0xD6990624u, 0xF40E3585u, 0x106AA070u,
-        0x19A4C116u, 0x1E376C08u, 0x2748774Cu, 0x34B0BCB5u,
-        0x391C0CB3u, 0x4ED8AA4Au, 0x5B9CCA4Fu, 0x682E6FF3u,
-        0x748F82EEu, 0x78A5636Fu, 0x84C87814u, 0x8CC70208u,
-        0x90BEFFFAu, 0xA4506CEBu, 0xBEF9A3F7u, 0xC67178F2u)K";
-    ss << (vulkan ? "\n    );\n" : "\n    };\n");
-    ss << R"K(
-    u32 a = st[0], b = st[1], c = st[2], d = st[3];
-    u32 e = st[4], f = st[5], g = st[6], h = st[7];
+    ss << R"K(    0x428A2F98u, 0x71374491u, 0xB5C0FBCFu, 0xE9B5DBA5u,
+    0x3956C25Bu, 0x59F111F1u, 0x923F82A4u, 0xAB1C5ED5u,
+    0xD807AA98u, 0x12835B01u, 0x243185BEu, 0x550C7DC3u,
+    0x72BE5D74u, 0x80DEB1FEu, 0x9BDC06A7u, 0xC19BF174u,
+    0xE49B69C1u, 0xEFBE4786u, 0x0FC19DC6u, 0x240CA1CCu,
+    0x2DE92C6Fu, 0x4A7484AAu, 0x5CB0A9DCu, 0x76F988DAu,
+    0x983E5152u, 0xA831C66Du, 0xB00327C8u, 0xBF597FC7u,
+    0xC6E00BF3u, 0xD5A79147u, 0x06CA6351u, 0x14292967u,
+    0x27B70A85u, 0x2E1B2138u, 0x4D2C6DFCu, 0x53380D13u,
+    0x650A7354u, 0x766A0ABBu, 0x81C2C92Eu, 0x92722C85u,
+    0xA2BFE8A1u, 0xA81A664Bu, 0xC24B8B70u, 0xC76C51A3u,
+    0xD192E819u, 0xD6990624u, 0xF40E3585u, 0x106AA070u,
+    0x19A4C116u, 0x1E376C08u, 0x2748774Cu, 0x34B0BCB5u,
+    0x391C0CB3u, 0x4ED8AA4Au, 0x5B9CCA4Fu, 0x682E6FF3u,
+    0x748F82EEu, 0x78A5636Fu, 0x84C87814u, 0x8CC70208u,
+    0x90BEFFFAu, 0xA4506CEBu, 0xBEF9A3F7u, 0xC67178F2u)K";
+    ss << (vulkan ? "\n);\n" : "\n};\n");
 
-    )K";
-    if (vulkan) {
-        for (int i = 0; i < 16; ++i) {
-            ss << "    {\n"
-               << "        const u32 t1 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + "
-                  "SHA256_K["
-               << i << "] + w[" << i << "];\n"
-               << "        const u32 t2 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
-               << "        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;\n"
+    const char *do_tail = flat ? "while (false)" : "while (0)";
+    ss << "\n#define SHA256_STEP(a, b, c, d, e, f, g, h, wk) do { \\\n"
+       << "    const u32 _t1 = (h) + sha256_big_sigma1(e) + sha256_ch((e), (f), (g)) + (wk); \\\n"
+       << "    const u32 _t2 = sha256_big_sigma0(a) + sha256_maj((a), (b), (c)); \\\n"
+       << "    (h) = (g); (g) = (f); (f) = (e); (e) = (d) + _t1; \\\n"
+       << "    (d) = (c); (c) = (b); (b) = (a); (a) = _t1 + _t2; \\\n"
+       << "} " << do_tail << "\n";
+
+    // Generic 16-word rolling compressor is only needed for non-RSA PQC multi-block tails (n_chunk > 2).
+    if (n_chunk > 2 && !ssh_rsa) {
+        if (vulkan) {
+            ss << "\nvoid sha256_compress(inout u32 st[8], inout u32 w[16]) {\n";
+        } else if (slang) {
+            ss << "\n[ForceInline] void sha256_compress(inout u32 st[8], inout u32 w[16]) {\n";
+        } else {
+            ss << "\n" << d.device_qual << " void sha256_compress(u32 (&st)[8], u32 (&w)[16]) {\n";
+        }
+        ss << "    u32 a = st[0], b = st[1], c = st[2], d = st[3];\n"
+           << "    u32 e = st[4], f = st[5], g = st[6], h = st[7];\n";
+        if (flat) {
+            for (int i = 0; i < 16; ++i)
+                ss << "    SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + w[" << i << "]);\n";
+            for (int i = 16; i < 64; ++i) {
+                const int j0 = i & 15, j2 = (i - 2) & 15, j7 = (i - 7) & 15, j15 = (i - 15) & 15;
+                ss << "    { const u32 wi = w[" << j0 << "] + sha256_small_sigma1(w[" << j2
+                   << "]) + w[" << j7 << "] + sha256_small_sigma0(w[" << j15 << "]); w[" << j0
+                   << "] = wi; SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + wi); }\n";
+            }
+        } else {
+            ss << "    #pragma unroll\n"
+               << "    for (int i = 0; i < 16; i++) {\n"
+               << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[i] + w[i]);\n"
+               << "    }\n"
+               << "    #pragma unroll\n"
+               << "    for (int i = 16; i < 64; i++) {\n"
+               << "        const u32 wi = w[i & 15] + sha256_small_sigma1(w[(i - 2) & 15]) +\n"
+               << "                       w[(i - 7) & 15] + sha256_small_sigma0(w[(i - 15) & 15]);\n"
+               << "        w[i & 15] = wi;\n"
+               << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[i] + wi);\n"
                << "    }\n";
         }
-        for (int i = 16; i < 64; ++i) {
-            const int j0 = i & 15, j2 = (i - 2) & 15, j7 = (i - 7) & 15, j15 = (i - 15) & 15;
-            ss << "    {\n"
-               << "        const u32 wi = w[" << j0 << "] + sha256_small_sigma1(w[" << j2
-               << "]) +\n"
-               << "                       w[" << j7 << "] + sha256_small_sigma0(w[" << j15
-               << "]);\n"
-               << "        w[" << j0 << "] = wi;\n"
-               << "        const u32 t1 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + "
-                  "SHA256_K["
-               << i << "] + wi;\n"
-               << "        const u32 t2 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
-               << "        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;\n"
-               << "    }\n";
-        }
-    } else {
-        ss << R"K(
-    #pragma unroll
-    for (int i = 0; i < 16; i++) {
-        const u32 t1 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + SHA256_K[i] + w[i];
-        const u32 t2 = sha256_big_sigma0(a) + sha256_maj(a, b, c);
-        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        ss << "    st[0] += a; st[1] += b; st[2] += c; st[3] += d;\n"
+           << "    st[4] += e; st[5] += f; st[6] += g; st[7] += h;\n"
+           << "}\n";
     }
-    #pragma unroll
-    for (int i = 16; i < 64; i++) {
-        const u32 wi = w[i & 15] + sha256_small_sigma1(w[(i - 2) & 15]) +
-                       w[(i - 7) & 15] + sha256_small_sigma0(w[(i - 15) & 15]);
-        w[i & 15] = wi;
-        const u32 t1 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + SHA256_K[i] + wi;
-        const u32 t2 = sha256_big_sigma0(a) + sha256_maj(a, b, c);
-        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
-    }
-)K";
-    }
-    ss << R"K(
-
-    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
-    st[4] += e; st[5] += f; st[6] += g; st[7] += h;
-}
-)K";
 
     if (metal) {
         ss << R"MSL(
@@ -1606,13 +2945,22 @@ static inline void record_match(device MatchBuffer *out, u32 offset) {
     } else if (vulkan) {
         ss << R"GLSL(
 void record_match(u32 offset) {
-    // std430 SSBO atomic: atomicAdd returns the pre-increment count, exactly like atomicAdd().
     u32 slot = atomicAdd(out_buf.count, 1u);
     if (slot < MAX_MATCHES) {
         out_buf.offsets[slot] = offset;
     }
 }
 )GLSL";
+    } else if (slang) {
+        ss << R"SLANG(
+[ForceInline] void record_match(u32 offset) {
+    u32 slot;
+    InterlockedAdd(out_buf[0].count, 1u, slot);
+    if (slot < MAX_MATCHES) {
+        out_buf[0].offsets[slot] = offset;
+    }
+}
+)SLANG";
     } else {
         ss << R"CUDA(
 __device__ __forceinline__ void record_match(MatchBuffer *out, u32 offset) {
@@ -1624,8 +2972,40 @@ __device__ __forceinline__ void record_match(MatchBuffer *out, u32 offset) {
 )CUDA";
     }
 
-    // SWAR pattern predicates in the requested dialect.
-    ss << generate_match_functions(d.kind, compiled) << "\n";
+    // SWAR pattern predicates (check_h7 + check_full) in the requested dialect.
+    ss << "\n" << generate_match_functions(d.kind, compiled) << "\n";
+
+    // Helper to emit the Round-60 early-exit gate in the active loop dialect.
+    auto emit_r60_gate = [&](const char *pad, const std::string &st7_expr) {
+        if (!use_r60)
+            return;
+        ss << pad << "const bool pass_r60 = has_lane && check_h7(" << st7_expr << " + d + t1_60);\n";
+        if (thread_early_exit) {
+            if (vulkan) {
+                ss << pad << "if (!pass_r60) {\n"
+                   << pad << "    if (off > 0xFFFFFFFFu - stride) break;\n"
+                   << pad << "    off += stride;\n"
+                   << pad << "    continue;\n"
+                   << pad << "}\n";
+            } else {
+                ss << pad << "if (!pass_r60) continue;\n";
+            }
+        } else {
+            if (vulkan) {
+                ss << pad << "if (warp_all(!pass_r60)) {\n"
+                   << pad << "    if (off > 0xFFFFFFFFu - stride) break;\n"
+                   << pad << "    off += stride;\n"
+                   << pad << "    continue;\n"
+                   << pad << "}\n";
+            } else {
+                ss << pad << "if (warp_all(!pass_r60)) continue;\n";
+            }
+        }
+    };
+
+    const char *cand_expr =
+        ssh_rsa ? "has_lane ? (base_time - 2u * off) : base_time"
+                : "has_lane ? (base_time - off) : base_time";
 
     if (metal) {
         ss << R"MSL(
@@ -1638,127 +3018,377 @@ kernel void sha256_vanity_fused(constant const KernelJobArgs &job [[buffer(0)]],
     const u32 total_offsets = params.total_offsets;
     const u64 tid = (u64)gid;
     const u64 stride = (u64)gstride;
-)MSL";
+    const u64 total64 = (u64)total_offsets;
+    const u64 loop_end = (total64 + 31UL) & ~31UL;
+
+    for (u64 off64 = tid; off64 < loop_end; off64 += stride) {
+        const bool has_lane = (off64 < total64);
+        const u32 off = (u32)off64;
+        const u32 ts = )MSL"
+           << cand_expr << ";\n";
     } else if (vulkan) {
         ss << R"GLSL(
 void main() {
-    // Pure 32-bit grid-stride loop: no int64 extension, offsets stay < total_offsets <= 2^32-1.
     const u32 base_time = params.base_time;
     const u32 total_offsets = params.total_offsets;
     const u32 tid = gl_GlobalInvocationID.x;
     const u32 stride = gl_WorkGroupSize.x * gl_NumWorkGroups.x;
-)GLSL";
+    const u32 loop_end = (total_offsets > 0xFFFFFFE0u)
+                             ? total_offsets
+                             : ((total_offsets + 31u) & ~31u);
+
+    for (u32 off = tid; off < loop_end; ) {
+        const bool has_lane = (off < total_offsets);
+        const u32 ts = )GLSL"
+           << cand_expr << ";\n";
+    } else if (slang) {
+        ss << R"SLANG(
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
+    const KernelJobArgs job = job_buf[0];
+    const u32 base_time = params.base_time;
+    const u32 total_offsets = params.total_offsets;
+    const u64 tid = (u64)dispatchThreadID.x;
+    const u64 stride = (u64)params.grid_stride;
+    const u64 total64 = (u64)total_offsets;
+    const u64 loop_end = (total64 + 31ULL) & ~31ULL;
+
+    for (u64 off64 = tid; off64 < loop_end; off64 += stride) {
+        const bool has_lane = (off64 < total64);
+        const u32 off = (u32)off64;
+        const u32 ts = )SLANG"
+           << cand_expr << ";\n";
     } else {
         ss << R"CUDA(
 extern "C" __global__
 void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets, MatchBuffer *out) {
-    // 64-bit thread index / grid stride so a huge grid (up to UINT32_MAX blocks) cannot
-    // overflow the addressable offset range or the final offset.
     const u64 tid = (u64)blockIdx.x * (u64)blockDim.x + (u64)threadIdx.x;
     const u64 stride = (u64)gridDim.x * (u64)blockDim.x;
-)CUDA";
+    const u64 total64 = (u64)total_offsets;
+    const u64 loop_end = (total64 + 31ULL) & ~31ULL;
+
+    for (u64 off64 = tid; off64 < loop_end; off64 += stride) {
+        const bool has_lane = (off64 < total64);
+        const u32 off = (u32)off64;
+        const u32 ts = )CUDA"
+           << cand_expr << ";\n";
+    }
+
+    // Emit Block 0 Rounds 0..59.
+    if (ssh_rsa) {
+        const std::string w3_base = flat ? "job.w[3]" : d.job("w[0][3]");
+        const std::string w4_base = flat ? "job.w[4]" : d.job("w[0][4]");
+        ss << "        u32 a = " << b0f("a1") << ", b = " << b0f("e1") << ", c = " << b0f("r1_t1_base")
+           << ", d = " << b0f("r1_t2") << ";\n"
+           << "        u32 e = " << b0f("r2_t1_base") << ", f = " << b0f("w1_base")
+           << ", g = " << b0f("w2_base") << ", h = " << b0f("w15") << ";\n"
+           << "        const u32 w3 = " << w3_base << " | (ts >> 24u);\n"
+           << "        const u32 w4 = " << w4_base << " | (ts << 8u);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[3] + w3);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[4] + w4);\n";
+        if (flat) {
+            for (int i = 0; i < 11; ++i)
+                ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, " << b0f("wk_3_15") << "[" << i
+                   << "]);\n";
+        } else {
+            ss << "        #pragma unroll\n"
+               << "        for (int i = 0; i < 11; i++) {\n"
+               << "            SHA256_STEP(a, b, c, d, e, f, g, h, " << b0f("wk_3_15") << "[i]);\n"
+               << "        }\n";
+        }
+        ss << "        u32 w[16];\n"
+           << "        w[0] = " << b0f("wk_3_15") << "[11];\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[16] + w[0]);\n"
+           << "        w[1] = " << b0f("wk_3_15") << "[12];\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[17] + w[1]);\n"
+           << "        w[2] = " << b0f("w_base_16_30") << "[0] + sha256_small_sigma0(w3);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[18] + w[2]);\n"
+           << "        w[3] = " << b0f("w_base_16_30") << "[1] + w3 + sha256_small_sigma0(w4);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[19] + w[3]);\n"
+           << "        w[4] = " << b0f("w_base_16_30") << "[2] + w4 + sha256_small_sigma1(w[2]);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[20] + w[4]);\n";
+        for (int k = 5; k <= 8; ++k) {
+            ss << "        w[" << k << "] = " << b0f("w_base_16_30") << "[" << (k - 2)
+               << "] + sha256_small_sigma1(w[" << (k - 2) << "]);\n"
+               << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << (16 + k) << "] + w["
+               << k << "]);\n";
+        }
+        for (int k = 9; k <= 14; ++k) {
+            ss << "        w[" << k << "] = " << b0f("w_base_16_30") << "[" << (k - 2) << "] + w["
+               << (k - 7) << "] + sha256_small_sigma1(w[" << (k - 2) << "]);\n"
+               << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << (16 + k) << "] + w["
+               << k << "]);\n";
+        }
+        ss << "        w[15] = " << b0f("w_base_16_30")
+           << "[13] + w[8] + sha256_small_sigma1(w[13]);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[31] + w[15]);\n";
+    } else {
+        ss << "        const u32 ts_hi = ts >> 16u;\n"
+           << "        const u32 ts_lo = ts << 16u;\n"
+           << "        const u32 t1_1 = " << b0f("r1_t1_base") << " + ts_hi;\n"
+           << "        const u32 e2 = SHA256_IV2 + t1_1;\n"
+           << "        const u32 a2 = t1_1 + " << b0f("r1_t2") << ";\n"
+           << "        const u32 t1_2 = " << b0f("r2_t1_base")
+           << " + ts_lo + sha256_big_sigma1(e2) + sha256_ch(e2, " << b0f("e1") << ", SHA256_IV4);\n"
+           << "        const u32 t2_2 = sha256_big_sigma0(a2) + sha256_maj(a2, " << b0f("a1")
+           << ", SHA256_IV0);\n"
+           << "        u32 a = t1_2 + t2_2, b = a2, c = " << b0f("a1") << ", d = SHA256_IV0;\n"
+           << "        u32 e = SHA256_IV1 + t1_2, f = e2, g = " << b0f("e1") << ", h = SHA256_IV4;\n";
+
+        if (flat) {
+            for (int i = 0; i < 13; ++i)
+                ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, " << b0f("wk_3_15") << "[" << i << "]);\n";
+        } else {
+            ss << "        #pragma unroll\n"
+               << "        for (int i = 0; i < 13; i++) {\n"
+               << "            SHA256_STEP(a, b, c, d, e, f, g, h, " << b0f("wk_3_15") << "[i]);\n"
+               << "        }\n";
+        }
+
+        ss << "        u32 w[16];\n"
+           << "        const u32 w1_val = " << b0f("w1_base") << " | ts_hi;\n"
+           << "        const u32 w2_val = " << b0f("w2_base") << " | ts_lo;\n"
+           << "        w[0] = " << b0f("w_base_16_30") << "[0] + sha256_small_sigma0(w1_val);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[16] + w[0]);\n"
+           << "        w[1] = " << b0f("w_base_16_30") << "[1] + ts_hi + sha256_small_sigma0(w2_val);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[17] + w[1]);\n"
+           << "        w[2] = " << b0f("w_base_16_30") << "[2] + ts_lo + sha256_small_sigma1(w[0]);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[18] + w[2]);\n";
+
+        for (int k = 3; k <= 6; ++k) {
+            ss << "        w[" << k << "] = " << b0f("w_base_16_30") << "[" << k
+               << "] + sha256_small_sigma1(w[" << (k - 2) << "]);\n"
+               << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << (16 + k) << "] + w[" << k << "]);\n";
+        }
+        for (int k = 7; k <= 14; ++k) {
+            ss << "        w[" << k << "] = " << b0f("w_base_16_30") << "[" << k << "] + w[" << (k - 7)
+               << "] + sha256_small_sigma1(w[" << (k - 2) << "]);\n"
+               << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << (16 + k) << "] + w[" << k << "]);\n";
+        }
+        ss << "        w[15] = " << b0f("w15")
+           << " + sha256_small_sigma0(w[0]) + w[8] + sha256_small_sigma1(w[13]);\n"
+           << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[31] + w[15]);\n";
+    }
+
+    if (flat) {
+        for (int i = 32; i < 60; ++i) {
+            const int j0 = i & 15, j2 = (i - 2) & 15, j7 = (i - 7) & 15, j15 = (i - 15) & 15;
+            ss << "        { const u32 wi = w[" << j0 << "] + sha256_small_sigma1(w[" << j2
+               << "]) + w[" << j7 << "] + sha256_small_sigma0(w[" << j15 << "]); w[" << j0
+               << "] = wi; SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + wi); }\n";
+        }
+    } else {
+        ss << "        #pragma unroll\n"
+           << "        for (int i = 32; i < 60; i++) {\n"
+           << "            const u32 wi = w[i & 15] + sha256_small_sigma1(w[(i - 2) & 15]) +\n"
+           << "                           w[(i - 7) & 15] + sha256_small_sigma0(w[(i - 15) & 15]);\n"
+           << "            w[i & 15] = wi;\n"
+           << "            SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[i] + wi);\n"
+           << "        }\n";
+    }
+
+    if (n_chunk == 1) {
+        // Single-block preimage (RFC 9580 v6): Round-60 `h7` early exit directly in Block 0!
+        ss << "        const u32 w60 = w[12] + sha256_small_sigma1(w[10]) + w[5] + sha256_small_sigma0(w[13]);\n"
+           << "        w[12] = w60;\n"
+           << "        const u32 t1_60 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + SHA256_K[60] + w60;\n";
+        emit_r60_gate("        ", "SHA256_IV7");
+        ss << "        {\n"
+           << "            const u32 t2_60 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+           << "            h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;\n"
+           << "        }\n";
+        for (int i = 61; i < 64; ++i) {
+            const int j0 = i & 15, j2 = (i - 2) & 15, j7 = (i - 7) & 15, j15 = (i - 15) & 15;
+            ss << "        { const u32 wi = w[" << j0 << "] + sha256_small_sigma1(w[" << j2
+               << "]) + w[" << j7 << "] + sha256_small_sigma0(w[" << j15 << "]); w[" << j0
+               << "] = wi; SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + wi); }\n";
+        }
+        const std::string match_guard = use_r60 ? "pass_r60" : "has_lane";
+        ss << "        if (" << match_guard
+           << " && check_full(SHA256_IV0 + a, SHA256_IV1 + b, SHA256_IV2 + c, SHA256_IV3 + d,\n"
+           << "                          SHA256_IV4 + e, SHA256_IV5 + f, SHA256_IV6 + g, SHA256_IV7 + h)) {\n"
+           << "            " << (flat ? "record_match(off);" : "record_match(out, off);") << "\n"
+           << "        }\n";
+    } else if (n_chunk == 2) {
+        // Two-block preimage (LibrePGP v5 Ed448/Cv448): finish Block 0, then compress Block 1
+        // directly from precomputed b1_wk[0..63] (zero message schedule expansion!) with Round-60 early exit.
+        for (int i = 60; i < 64; ++i) {
+            const int j0 = i & 15, j2 = (i - 2) & 15, j7 = (i - 7) & 15, j15 = (i - 15) & 15;
+            ss << "        { const u32 wi = w[" << j0 << "] + sha256_small_sigma1(w[" << j2
+               << "]) + w[" << j7 << "] + sha256_small_sigma0(w[" << j15 << "]); w[" << j0
+               << "] = wi; SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + wi); }\n";
+        }
+        ss << "        const u32 st0 = SHA256_IV0 + a, st1 = SHA256_IV1 + b, st2 = SHA256_IV2 + c, st3 = SHA256_IV3 + d;\n"
+           << "        const u32 st4 = SHA256_IV4 + e, st5 = SHA256_IV5 + f, st6 = SHA256_IV6 + g, st7 = SHA256_IV7 + h;\n"
+           << "        a = st0; b = st1; c = st2; d = st3; e = st4; f = st5; g = st6; h = st7;\n";
+        if (flat) {
+            for (int i = 0; i < 60; ++i)
+                ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, job.b1_wk[" << i << "]);\n";
+        } else {
+            ss << "        #pragma unroll\n"
+               << "        for (int i = 0; i < 60; i++) {\n"
+               << "            SHA256_STEP(a, b, c, d, e, f, g, h, " << d.job("b1_wk[i]") << ");\n"
+               << "        }\n";
+        }
+        ss << "        const u32 t1_60 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + "
+           << d.job("b1_wk[60]") << ";\n";
+        emit_r60_gate("        ", "st7");
+        ss << "        {\n"
+           << "            const u32 t2_60 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+           << "            h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;\n"
+           << "        }\n";
+        for (int i = 61; i < 64; ++i) {
+            ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, " << d.job("b1_wk[" + std::to_string(i) + "]")
+               << ");\n";
+        }
+        const std::string match_guard = use_r60 ? "pass_r60" : "has_lane";
+        ss << "        if (" << match_guard
+           << " && check_full(st0 + a, st1 + b, st2 + c, st3 + d, st4 + e, st5 + f, st6 + g, st7 + h)) {\n"
+           << "            " << (flat ? "record_match(off);" : "record_match(out, off);") << "\n"
+           << "        }\n";
+    } else {
+        // Multi-block preimage (3..48 blocks):
+        // Block 0 (precomputed) -> Block 1 (precomputed b1_wk[0..63]) -> Blocks 2..n_blocks-2
+        // -> Final Block (n_blocks - 1) with Round-60 `h7` early exit.
+        for (int i = 60; i < 64; ++i) {
+            const int j0 = i & 15, j2 = (i - 2) & 15, j7 = (i - 7) & 15, j15 = (i - 15) & 15;
+            ss << "        { const u32 wi = w[" << j0 << "] + sha256_small_sigma1(w[" << j2
+               << "]) + w[" << j7 << "] + sha256_small_sigma0(w[" << j15 << "]); w[" << j0
+               << "] = wi; SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + wi); }\n";
+        }
+        if (vulkan) {
+            ss << "        u32 st[8] = u32[8](SHA256_IV0 + a, SHA256_IV1 + b, SHA256_IV2 + c, SHA256_IV3 + d,\n"
+               << "                           SHA256_IV4 + e, SHA256_IV5 + f, SHA256_IV6 + g, SHA256_IV7 + h);\n";
+        } else {
+            ss << "        u32 st[8] = {SHA256_IV0 + a, SHA256_IV1 + b, SHA256_IV2 + c, SHA256_IV3 + d,\n"
+               << "                     SHA256_IV4 + e, SHA256_IV5 + f, SHA256_IV6 + g, SHA256_IV7 + h};\n";
+        }
+        ss << "        a = st[0]; b = st[1]; c = st[2]; d = st[3]; e = st[4]; f = st[5]; g = st[6]; h = st[7];\n";
+        if (flat) {
+            for (int i = 0; i < 64; ++i)
+                ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, job.b1_wk[" << i << "]);\n";
+        } else {
+            ss << "        #pragma unroll\n"
+               << "        for (int i = 0; i < 64; i++) {\n"
+               << "            SHA256_STEP(a, b, c, d, e, f, g, h, " << d.job("b1_wk[i]") << ");\n"
+               << "        }\n";
+        }
+        ss << "        st[0] += a; st[1] += b; st[2] += c; st[3] += d;\n"
+           << "        st[4] += e; st[5] += f; st[6] += g; st[7] += h;\n";
+
+        if (ssh_rsa) {
+            ss << "        for (u32 blk = 2u; blk + 1u < " << d.job("n_blocks") << "; ++blk) {\n"
+               << "            a = st[0]; b = st[1]; c = st[2]; d = st[3];\n"
+               << "            e = st[4]; f = st[5]; g = st[6]; h = st[7];\n";
+            if (flat) {
+                for (int r = 0; r < 64; ++r)
+                    ss << "            SHA256_STEP(a, b, c, d, e, f, g, h, "
+                       << ssh_wk_expr("blk", r) << ");\n";
+            } else {
+                ss << "            #pragma unroll\n"
+                   << "            for (int r = 0; r < 64; r++) {\n"
+                   << "                SHA256_STEP(a, b, c, d, e, f, g, h, "
+                   << d.job("w[2u + (blk - 2u) * 4u + (u32)(r >> 4)][r & 15]") << ");\n"
+                   << "            }\n";
+            }
+            ss << "            st[0] += a; st[1] += b; st[2] += c; st[3] += d;\n"
+               << "            st[4] += e; st[5] += f; st[6] += g; st[7] += h;\n"
+               << "        }\n"
+               << "        const u32 last_blk = " << d.job("n_blocks") << " - 1u;\n"
+               << "        a = st[0]; b = st[1]; c = st[2]; d = st[3]; e = st[4]; f = st[5]; g = st[6]; h = st[7];\n";
+            if (flat) {
+                for (int r = 0; r < 60; ++r)
+                    ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, "
+                       << ssh_wk_expr("last_blk", r) << ");\n";
+            } else {
+                ss << "        #pragma unroll\n"
+                   << "        for (int r = 0; r < 60; r++) {\n"
+                   << "            SHA256_STEP(a, b, c, d, e, f, g, h, "
+                   << d.job("w[2u + (last_blk - 2u) * 4u + (u32)(r >> 4)][r & 15]") << ");\n"
+                   << "        }\n";
+            }
+            ss << "        const u32 t1_60 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + "
+               << ssh_wk_expr("last_blk", 60) << ";\n";
+            emit_r60_gate("        ", "st[7]");
+            ss << "        {\n"
+               << "            const u32 t2_60 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+               << "            h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;\n"
+               << "        }\n";
+            for (int r = 61; r < 64; ++r) {
+                ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, "
+                   << ssh_wk_expr("last_blk", r) << ");\n";
+            }
+        } else {
+            ss << "        for (u32 b = 2u; b + 1u < " << d.job("n_blocks") << "; ++b) {\n";
+            for (int i = 0; i < 16; ++i) {
+                if (flat)
+                    ss << "            w[" << i << "] = job.w[b * 16u + " << i << "u];\n";
+                else
+                    ss << "            w[" << i << "] = " << d.job("w[b][" + std::to_string(i) + "]") << ";\n";
+            }
+            ss << "            sha256_compress(st, w);\n"
+               << "        }\n"
+               << "        const u32 last_blk = " << d.job("n_blocks") << " - 1u;\n";
+            for (int i = 0; i < 16; ++i) {
+                if (flat)
+                    ss << "        w[" << i << "] = job.w[last_blk * 16u + " << i << "u];\n";
+                else
+                    ss << "        w[" << i << "] = " << d.job("w[last_blk][" + std::to_string(i) + "]") << ";\n";
+            }
+            ss << "        a = st[0]; b = st[1]; c = st[2]; d = st[3]; e = st[4]; f = st[5]; g = st[6]; h = st[7];\n";
+            for (int i = 0; i < 16; ++i)
+                ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + w[" << i << "]);\n";
+            if (flat) {
+                for (int i = 16; i < 60; ++i) {
+                    const int j0 = i & 15, j2 = (i - 2) & 15, j7 = (i - 7) & 15, j15 = (i - 15) & 15;
+                    ss << "        { const u32 wi = w[" << j0 << "] + sha256_small_sigma1(w[" << j2
+                       << "]) + w[" << j7 << "] + sha256_small_sigma0(w[" << j15 << "]); w[" << j0
+                       << "] = wi; SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + wi); }\n";
+                }
+            } else {
+                ss << "        #pragma unroll\n"
+                   << "        for (int i = 16; i < 60; i++) {\n"
+                   << "            const u32 wi = w[i & 15] + sha256_small_sigma1(w[(i - 2) & 15]) +\n"
+                   << "                           w[(i - 7) & 15] + sha256_small_sigma0(w[(i - 15) & 15]);\n"
+                   << "            w[i & 15] = wi;\n"
+                   << "            SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[i] + wi);\n"
+                   << "        }\n";
+            }
+            ss << "        const u32 w60 = w[12] + sha256_small_sigma1(w[10]) + w[5] + sha256_small_sigma0(w[13]);\n"
+               << "        w[12] = w60;\n"
+               << "        const u32 t1_60 = h + sha256_big_sigma1(e) + sha256_ch(e, f, g) + SHA256_K[60] + w60;\n";
+            emit_r60_gate("        ", "st[7]");
+            ss << "        {\n"
+               << "            const u32 t2_60 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+               << "            h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;\n"
+               << "        }\n";
+            for (int i = 61; i < 64; ++i) {
+                const int j0 = i & 15, j2 = (i - 2) & 15, j7 = (i - 7) & 15, j15 = (i - 15) & 15;
+                ss << "        { const u32 wi = w[" << j0 << "] + sha256_small_sigma1(w[" << j2
+                   << "]) + w[" << j7 << "] + sha256_small_sigma0(w[" << j15 << "]); w[" << j0
+                   << "] = wi; SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + wi); }\n";
+            }
+        }
+        const std::string match_guard = use_r60 ? "pass_r60" : "has_lane";
+        ss << "        st[0] += a; st[1] += b; st[2] += c; st[3] += d;\n"
+           << "        st[4] += e; st[5] += f; st[6] += g; st[7] += h;\n"
+           << "        if (" << match_guard
+           << " && check_full(st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7])) {\n"
+           << "            " << (flat ? "record_match(off);" : "record_match(out, off);") << "\n"
+           << "        }\n";
     }
 
     if (vulkan) {
         ss << R"GLSL(
-    for (u32 off = tid; off < total_offsets; off += stride) {
-        const u32 ts = base_time - off;
-
-        u32 st[8] = u32[8](SHA256_IV0, SHA256_IV1, SHA256_IV2, SHA256_IV3,
-                           SHA256_IV4, SHA256_IV5, SHA256_IV6, SHA256_IV7);
-        u32 w[16];
-
-        // Block 0: preimage words with the candidate creation time ORed into W1/W2.
-        #pragma unroll
-        for (int i = 0; i < 16; i++) w[i] = job.w[i];
-        w[1] |= (ts >> 16);
-        w[2] |= (ts << 16);
-        sha256_compress(st, w);
-
-        // Block 1 (LibrePGP v5 preimages, e.g. Ed448/X448): the chaining state carries over.
-        if (job.n_blocks > 1u) {
-            #pragma unroll
-            for (int i = 0; i < 16; i++) w[i] = job.w[16 + i];
-            sha256_compress(st, w);
-        }
-
-        )GLSL";
-        if (n_chunk > 2) {
-            ss << R"GLSL(
-        // Blocks 2..n_blocks (future PQC subkeys): only this copy loop is dynamic; the
-        // 64-round schedule inside sha256_compress stays constant-indexed.
-        for (u32 b = 2u; b < job.n_blocks; ++b) {
-            #pragma unroll
-            for (int i = 0; i < 16; i++) w[i] = job.w[b * 16u + i];
-            sha256_compress(st, w);
-        }
-)GLSL";
-        }
-        ss << R"GLSL(
-        // No digest is written: compare the final 8 words directly in registers.
-        if (check_full(st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7])) {
-            record_match(off);
-        }
-
-        // 32-bit grid-stride wraparound guard (spec: no int64 extension dependency).
         if (off > 0xFFFFFFFFu - stride) break;
+        off += stride;
     }
 }
 )GLSL";
-        return ss.str();
+    } else {
+        ss << "    }\n}\n";
     }
-
-    ss << R"K(
-    const u64 total64 = (u64)total_offsets;
-
-    for (u64 off64 = tid; off64 < total64; off64 += stride) {
-        const u32 off = (u32)off64;
-        const u32 ts = base_time - off;
-
-        u32 st[8] = {SHA256_IV0, SHA256_IV1, SHA256_IV2, SHA256_IV3,
-                     SHA256_IV4, SHA256_IV5, SHA256_IV6, SHA256_IV7};
-        u32 w[16];
-
-        // Block 0: preimage words with the candidate creation time ORed into W1/W2.
-        #pragma unroll
-)K";
-    ss << "        for (int i = 0; i < 16; i++) w[i] = " << d.job("w[0][i]") << ";\n";
-    ss << R"K(        w[1] |= (ts >> 16);
-        w[2] |= (ts << 16);
-        sha256_compress(st, w);
-
-        // Block 1 (LibrePGP v5 preimages, e.g. Ed448/X448): the chaining state carries over.
-        if ()K";
-    ss << d.job("n_blocks");
-    ss << R"K( > 1u) {
-            #pragma unroll
-)K";
-    ss << "            for (int i = 0; i < 16; i++) w[i] = " << d.job("w[1][i]") << ";\n";
-    ss << R"K(            sha256_compress(st, w);
-        }
-)K";
-    if (n_chunk > 2) {
-        ss << R"K(
-        // Blocks 2..n_blocks (future PQC subkeys): only this copy loop is dynamic; the
-        // 64-round schedule inside sha256_compress stays constant-indexed.
-)K";
-        ss << "        for (u32 b = 2u; b < " << d.job("n_blocks") << "; ++b) {\n";
-        ss << R"K(            #pragma unroll
-)K";
-        ss << "            for (int i = 0; i < 16; i++) w[i] = " << d.job("w[b][i]") << ";\n";
-        ss << R"K(            sha256_compress(st, w);
-        }
-)K";
-    }
-    ss << R"K(
-        // No digest is written: compare the final 8 words directly in registers.
-        if (check_full(st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7])) {
-            record_match(out, off);
-        }
-    }
-}
-)K";
-
     return ss.str();
 }
 
@@ -1778,11 +3408,14 @@ static std::string rewrite_metal_unroll(std::string source) {
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
                                   const CompiledPattern &compiled, bool vulkan_subgroup) {
     if (compiled.sha256) {
-        // The SHA-256 kernel compresses `job.n_blocks` (1..48) blocks at run time, so the
-        // emitted source is identical for every n_chunk: any valid value is a safe cache key.
+        // `n_chunk == 1`, `n_chunk == 2`, and `n_chunk > 2` emit specialized 1-block, 2-block
+        // (`b1_wk`), and multi-block PQC pipelines respectively, so `n_chunk` is the cache key.
         if (n_chunk < 1 || n_chunk > kMaxSha256Blocks)
             throw std::runtime_error("SHA-256 (v6/v5/PQC) patterns require n_chunk 1..48");
-        std::string source = generate_sha256_fused_kernel(dialect_of(backend), compiled, n_chunk);
+        KernelDialect d = dialect_of(backend);
+        if (d.vulkan && vulkan_subgroup)
+            d.ballot = true;
+        std::string source = generate_sha256_fused_kernel(d, compiled, n_chunk);
         return backend == GpuBackendKind::Metal ? rewrite_metal_unroll(std::move(source))
                                                : std::move(source);
     }
@@ -1793,6 +3426,8 @@ std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
     KernelDialect d = dialect_of(backend);
     const bool metal = d.metal;
     const bool vulkan = d.vulkan;
+    const bool slang = d.slang;
+    const bool flat = vulkan || slang;
     // Vulkan only has a subgroup ballot when the device advertises BASIC subgroup ops and the
     // caller explicitly enables it; otherwise keep the portable full-80-round kernel.
     if (vulkan && vulkan_subgroup)
@@ -1934,6 +3569,60 @@ u32 lop3_maj(u32 b, u32 c, u32 d) {
         if (vulkan_subgroup)
             ss << "\n// Subgroup-wide convergence primitive used by the Round-75 Early-Exit.\n"
                   "bool warp_all(bool cond) { return subgroupAll(cond); }\n";
+    } else if (slang) {
+        ss << R"SLANG(
+typedef uint u32;
+typedef uint64_t u64;
+
+[ForceInline] u32 rotl32(u32 x, u32 n) {
+    return (x << n) | (x >> (32u - n));
+}
+
+[ForceInline] u32 lop3_ch(u32 b, u32 c, u32 d) {
+    return d ^ (b & (c ^ d));
+}
+
+[ForceInline] u32 lop3_xor3(u32 a, u32 b, u32 c) {
+    return a ^ b ^ c;
+}
+
+[ForceInline] u32 lop3_maj(u32 b, u32 c, u32 d) {
+    return (b & c) | (b & d) | (c & d);
+}
+
+[ForceInline] bool warp_all(bool cond) {
+    return WaveActiveAllTrue(cond);
+}
+
+static const u32 SHA1_K0 = 0x5A827999u;
+static const u32 SHA1_K1 = 0x6ED9EBA1u;
+static const u32 SHA1_K2 = 0x8F1BBCDCu;
+static const u32 SHA1_K3 = 0xCA62C1D6u;
+static const u32 SHA1_IV0 = 0x67452301u;
+static const u32 SHA1_IV1 = 0xEFCDAB89u;
+static const u32 SHA1_IV2 = 0x98BADCFEu;
+static const u32 SHA1_IV3 = 0x10325476u;
+static const u32 SHA1_IV4 = 0xC3D2E1F0u;
+static const u32 MAX_MATCHES = 64u;
+
+struct MatchBuffer {
+    u32 count;
+    u32 offsets[MAX_MATCHES];
+};
+
+struct Chunk0Args {
+    u32 r1_base, r2_base, c3, d3, r3_ek, r4_ek, r5_ek;
+    u32 wk_6_15[10];
+    u32 wbase_16_79[64];
+};
+
+struct ExtraChunkArgs {
+    u32 wk[80];
+};
+
+struct KernelJobArgs {
+    Chunk0Args c0;
+)SLANG";
     } else {
         ss << R"CUDA(
 typedef unsigned int u32;
@@ -2037,14 +3726,26 @@ struct KernelJobArgs {
     if (metal) {
         // Host-side DispatchParams: base_time + window size (buffer 1).
         ss << "struct DispatchParams {\n    u32 base_time;\n    u32 total_offsets;\n};\n\n";
+    } else if (slang) {
+        ss << R"SLANG(struct DispatchParams {
+    u32 base_time;
+    u32 total_offsets;
+    u32 grid_stride;
+};
+
+StructuredBuffer<KernelJobArgs> job_buf;
+ConstantBuffer<DispatchParams> params;
+RWStructuredBuffer<MatchBuffer> out_buf;
+
+)SLANG";
     }
 
     // Emit SWAR pattern matching functions in the requested dialect
     ss << generate_match_functions(d.kind, compiled) << "\n";
 
     // Helper macros for dual-lane (2-way ILP) SHA-1 rounds. The `do { ... } while(...)` tail is
-    // dialect-specific: GLSL requires a boolean condition, C-family accepts `while(0)`.
-    ss << sha1_round_macros(vulkan ? "while(false)" : "while(0)");
+    // dialect-specific: GLSL/Slang require a boolean condition, C-family accepts `while(0)`.
+    ss << sha1_round_macros(flat ? "while(false)" : "while(0)");
 
     if (metal) {
         ss << R"MSL(
@@ -2086,6 +3787,25 @@ void main() {
     const u32 tid = gl_GlobalInvocationID.x;
     const u32 stride = gl_WorkGroupSize.x * gl_NumWorkGroups.x;
 )GLSL";
+    } else if (slang) {
+        ss << R"SLANG(
+[ForceInline] void record_match(u32 offset) {
+    u32 slot;
+    InterlockedAdd(out_buf[0].count, 1u, slot);
+    if (slot < MAX_MATCHES) {
+        out_buf[0].offsets[slot] = offset;
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
+    const KernelJobArgs job = job_buf[0];
+    const u32 base_time = params.base_time;
+    const u32 total_offsets = params.total_offsets;
+    const u32 tid = dispatchThreadID.x;
+    const u32 stride = params.grid_stride;
+)SLANG";
     } else {
         ss << R"CUDA(
 __device__ __forceinline__ void record_match(MatchBuffer *out, u32 offset) {
@@ -2113,12 +3833,12 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
                             : d.last("wk[");
     auto last_wk = [&](const char *i) { return last_wk_prefix + i + "]"; };
     auto match_call = [&](const char *off) {
-        return d.vulkan ? std::string("record_match(") + off + ")"
-                        : std::string("record_match(out, ") + off + ")";
+        return flat ? std::string("record_match(") + off + ")"
+                    : std::string("record_match(out, ") + off + ")";
     };
-    // Explicit round emission for Vulkan final extra chunk (shaderc/glslang ignore `#pragma unroll`).
+    // Explicit round emission for Vulkan/Slang (avoids `#pragma unroll` dependency).
     auto emit_vulkan_last_rounds = [&](int start, int end, const char *macro, int indent) {
-        if (!vulkan)
+        if (!flat)
             return false;
         const std::string pad(static_cast<size_t>(indent), ' ');
         for (int i = start; i < end; ++i) {
@@ -2128,7 +3848,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         return true;
     };
     auto emit_vulkan_wk_rounds = [&](int start, int end, int indent) {
-        if (!vulkan)
+        if (!flat)
             return false;
         const std::string pad(static_cast<size_t>(indent), ' ');
         for (int i = start; i < end; ++i) {
@@ -2138,7 +3858,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         return true;
     };
     auto emit_vulkan_extra_rounds = [&](int start, int end, const char *macro, int indent) {
-        if (!vulkan)
+        if (!flat)
             return false;
         const std::string pad(static_cast<size_t>(indent), ' ');
         for (int i = start; i < end; ++i) {
@@ -2372,14 +4092,16 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 )CUDA";
         // Intermediate extra chunks (0 .. n_extra - 2): zero message schedule ops!
         if (n_extra > 1) {
+            if (!flat) {
 #if !GPG_UNROLL_EXTRA_CHUNKS
-            if (d.kind == GpuBackendKind::Cuda)
-                ss << "        #pragma unroll 1\n";
-            else
-                ss << "        #pragma unroll\n";
+                if (d.kind == GpuBackendKind::Cuda)
+                    ss << "        #pragma unroll 1\n";
+                else
+                    ss << "        #pragma unroll\n";
 #else
-            ss << "        #pragma unroll\n";
+                ss << "        #pragma unroll\n";
 #endif
+            }
             ss << "        for (u32 ch = 0; ch < " << (n_extra - 1) << "u; ch++) {\n";
             ss << R"CUDA(
             aA = h0A; bA = h1A; cA = h2A; dA = h3A; eA = h4A;
@@ -2490,4 +4212,152 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
 
 std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled) {
     return generate_fused_kernel(GpuBackendKind::Cuda, n_chunk, compiled);
+}
+
+namespace {
+
+std::string find_slangc_executable() {
+    if (const char *env = std::getenv("SLANGC")) {
+        if (*env)
+            return std::string(env);
+    }
+    return "slangc";
+}
+
+bool write_temp_text_file(const std::string &path, const std::string &text, std::string &log) {
+    try {
+        const int fd = platform_compat::open_exclusive_0600(path);
+        try {
+            platform_compat::write_fd(fd, text.data(), text.size());
+        } catch (...) {
+            platform_compat::close_fd(fd);
+            platform_compat::unlink_file(path);
+            throw;
+        }
+        platform_compat::close_fd(fd);
+        return true;
+    } catch (const std::exception &ex) {
+        log = ex.what();
+        return false;
+    }
+}
+
+std::string run_command_capture(const std::string &cmd, int &exit_code) {
+    std::string output;
+    FILE *pipe = ::popen(cmd.c_str(), "r");
+    if (!pipe) {
+        exit_code = -1;
+        return "popen failed";
+    }
+    char buf[512];
+    while (std::fgets(buf, sizeof(buf), pipe) != nullptr)
+        output += buf;
+    exit_code = ::pclose(pipe);
+    return output;
+}
+
+} // namespace
+
+std::vector<uint32_t> compile_slang_to_spirv(const std::string &slang_source, std::string &log,
+                                             bool subgroup) {
+    log.clear();
+    static std::atomic<uint64_t> seq{0};
+    const std::string tmp = platform_compat::temp_directory();
+    const std::string tag = std::to_string(platform_compat::process_id()) + "_" +
+                            std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+    const std::string in_path = platform_compat::join_path(tmp, "gpg_slang_" + tag + ".slang");
+    const std::string out_path = platform_compat::join_path(tmp, "gpg_slang_" + tag + ".spv");
+
+    if (!write_temp_text_file(in_path, slang_source, log))
+        return {};
+
+    const std::string slangc = find_slangc_executable();
+    std::string cmd = platform_compat::shell_quote(slangc) + " " +
+                      platform_compat::shell_quote(in_path) +
+                      " -target spirv -profile spirv_1_4 -entry main -stage compute -O3";
+    if (subgroup)
+        cmd += " -capability spirv_1_4+SPV_KHR_shader_subgroup_vote";
+    cmd += " -o " + platform_compat::shell_quote(out_path) + " 2>&1";
+
+    int rc = 0;
+    const std::string cli_out = run_command_capture(cmd, rc);
+    platform_compat::unlink_file(in_path);
+
+    if (rc != 0) {
+        platform_compat::unlink_file(out_path);
+        log = cli_out.empty() ? ("slangc failed with exit code " + std::to_string(rc)) : cli_out;
+        return {};
+    }
+
+    std::ifstream fin(out_path, std::ios::binary | std::ios::ate);
+    if (!fin.is_open()) {
+        platform_compat::unlink_file(out_path);
+        log = "slangc succeeded but did not produce SPIR-V output: " + out_path;
+        return {};
+    }
+    const std::streamsize bytes = fin.tellg();
+    fin.seekg(0, std::ios::beg);
+    if (bytes <= 0 || (bytes % 4) != 0) {
+        fin.close();
+        platform_compat::unlink_file(out_path);
+        log = "invalid SPIR-V output size from slangc";
+        return {};
+    }
+    std::vector<uint32_t> words(static_cast<size_t>(bytes) / 4u);
+    fin.read(reinterpret_cast<char *>(words.data()), bytes);
+    const bool read_ok = fin.good();
+    fin.close();
+    platform_compat::unlink_file(out_path);
+    if (!read_ok) {
+        log = "failed to read SPIR-V output from slangc";
+        return {};
+    }
+    log = cli_out;
+    return words;
+}
+
+std::string compile_slang_to_ptx(const std::string &slang_source, int sm_arch,
+                                 std::string &log) {
+    log.clear();
+    static std::atomic<uint64_t> seq{0};
+    const std::string tmp = platform_compat::temp_directory();
+    const std::string tag = std::to_string(platform_compat::process_id()) + "_" +
+                            std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+    const std::string in_path = platform_compat::join_path(tmp, "gpg_slang_" + tag + ".slang");
+    const std::string out_path = platform_compat::join_path(tmp, "gpg_slang_" + tag + ".ptx");
+
+    if (!write_temp_text_file(in_path, slang_source, log))
+        return {};
+
+    const std::string slangc = find_slangc_executable();
+    std::string cmd = platform_compat::shell_quote(slangc) + " " +
+                      platform_compat::shell_quote(in_path) +
+                      " -target ptx -entry main -stage compute -O3 -D__SLANG_CUDA__=1";
+    if (sm_arch > 0)
+        cmd += " -capability cuda_sm_" + std::to_string(sm_arch / 10) + "_" +
+               std::to_string(sm_arch % 10);
+    cmd += " -o " + platform_compat::shell_quote(out_path) + " 2>&1";
+
+    int rc = 0;
+    const std::string cli_out = run_command_capture(cmd, rc);
+    platform_compat::unlink_file(in_path);
+
+    if (rc != 0) {
+        platform_compat::unlink_file(out_path);
+        log = cli_out.empty() ? ("slangc failed with exit code " + std::to_string(rc)) : cli_out;
+        return {};
+    }
+
+    std::ifstream fin(out_path, std::ios::binary);
+    if (!fin.is_open()) {
+        platform_compat::unlink_file(out_path);
+        log = "slangc succeeded but did not produce PTX output: " + out_path;
+        return {};
+    }
+    std::ostringstream oss;
+    oss << fin.rdbuf();
+    fin.close();
+    platform_compat::unlink_file(out_path);
+    log = cli_out;
+    return oss.str();
 }

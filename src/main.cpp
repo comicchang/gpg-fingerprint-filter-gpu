@@ -30,6 +30,7 @@
 #include "pattern_compiler.hpp"
 #include "platform_compat.hpp"
 #include "sha1_precomp.hpp"
+#include "ssh_vanity.hpp"
 
 namespace fs = std::filesystem;
 
@@ -63,6 +64,13 @@ struct Config {
     bool dump_kernel = false;
     bool device_info = false;
     bool list_algorithms = false;
+    // SSH SHA256:<Base64> vanity options (-a ssh-ed25519 | ssh-rsa | ssh-cert)
+    std::string ssh_ca_file;
+    std::string ssh_pubkey_file;
+    std::string ssh_principals = "user";
+    std::string ssh_key_id = "vanity-cert";
+    bool ssh_host_cert = false;
+    bool ssh_ignore_case = false;
 };
 
 // Strict non-empty ASCII decimal uint64_t parser (rejects whitespace, signs, trailing junk, overflow).
@@ -294,8 +302,9 @@ void print_help() {
     printf("  -w, --thread-per-block <N>    Threads per block/threadgroup (multiple of 32, 32..1024) [default: 256]\n");
     printf("      GPG_CUDA_GRID_MULT=<N>    CUDA blocks per SM, 1..64 [default: 16; environment only]\n");
     printf("      GPG_CUDA_MAXRREGCOUNT=<N> CUDA register cap, 16..255 [default: compiler; environment only]\n");
-    printf("      --backend <auto|cuda|metal|vulkan|cpu>\n");
-    printf("                                Runtime backend; 'vulkan'/'vk' selects Vulkan compute;\n");
+    printf("      --backend <auto|cuda|metal|vulkan|slang|cpu>\n");
+    printf("                                Runtime backend; 'vulkan'/'vk' selects Vulkan compute,\n");
+    printf("                                'slang' emits Slang shader dialect (--dump-kernel/--dry-run),\n");
     printf("                                'auto' probes built-in and hot-loaded backends\n");
     printf("                                [default: auto]\n");
     printf("      --device-info             List devices of every available backend (or --backend X) and exit\n");
@@ -307,6 +316,12 @@ void print_help() {
     printf("                                primary: cv448 to ed448, or x25519-v6 to ed25519-v6.\n");
     printf("                                Without it, these algorithms save raw secret-subkey packets.\n");
     printf("      --distinct-vars           Require distinct variable letters (e.g. x != y)\n");
+    printf("      --ssh-ignore-case         Case-insensitive matching for SSH Base64 modes\n");
+    printf("      --ssh-ca <FILE>           Unencrypted ECDSA P-256 or Ed25519 CA key for -a *-cert\n");
+    printf("      --ssh-pubkey <FILE>       Existing OpenSSH .pub key to certify for -a *-cert\n");
+    printf("      --ssh-principals <CSV>    Certificate principals for -a *-cert [default: user]\n");
+    printf("      --ssh-key-id <ID>         Key comment / certificate identity [default: vanity-cert]\n");
+    printf("      --ssh-host-cert           Emit host certificate (type 2) instead of user certificate\n");
     printf("      --dry-run                 Validate pattern, estimate difficulty, and exit (no GPU needed)\n");
     printf("      --dump-kernel             Print the generated fused kernel source and exit\n");
     printf("  -h, --help                    Show this help message\n");
@@ -349,6 +364,20 @@ static void print_algorithm_table() {
                    notes.c_str());
         }
     }
+    printf("\n[SSH] OpenSSH SHA256:<43-char Base64> fingerprint · 6-bit Base64 SWAR\n");
+    printf("  %-20s %-6s %-7s %s\n", "ALGORITHM", "BLOCKS", "HASH", "NOTES");
+    printf("  %-20s %-6u %-7s %s\n", "ssh-ed25519", 1u, "SHA-256", "OpenSSH Ed25519 keypair (seed search)");
+    printf("  %-20s %-6u %-7s %s\n", "ssh-nistp256", 2u, "SHA-256", "OpenSSH ECDSA P-256 (Montgomery batch stepping)");
+    printf("  %-20s %-6u %-7s %s\n", "ssh-nistp384", 3u, "SHA-256", "OpenSSH ECDSA P-384 (Montgomery batch stepping)");
+    printf("  %-20s %-6u %-7s %s\n", "ssh-nistp521", 3u, "SHA-256", "OpenSSH ECDSA P-521 (Montgomery batch stepping)");
+    printf("  %-20s %-6u %-7s %s\n", "ssh-rsa2048", 5u, "SHA-256", "OpenSSH RSA-2048 (exponent stepping · alias: ssh-rsa)");
+    printf("  %-20s %-6u %-7s %s\n", "ssh-rsa3072", 7u, "SHA-256", "OpenSSH RSA-3072 (exponent stepping)");
+    printf("  %-20s %-6u %-7s %s\n", "ssh-rsa4096", 9u, "SHA-256", "OpenSSH RSA-4096 (exponent stepping)");
+    printf("  %-20s %-6s %-7s %s\n", "ssh-cert", "6-12", "SHA-256", "OpenSSH Ed25519/FIDO2 cert (ECDSA P-256 or Ed25519 CA)");
+    printf("  %-20s %-6s %-7s %s\n", "ssh-nistp256-cert", "6-12", "SHA-256", "OpenSSH ECDSA P-256 cert (Montgomery + CA)");
+    printf("  %-20s %-6s %-7s %s\n", "ssh-nistp384-cert", "6-12", "SHA-256", "OpenSSH ECDSA P-384 cert (Montgomery + CA)");
+    printf("  %-20s %-6s %-7s %s\n", "ssh-nistp521-cert", "6-12", "SHA-256", "OpenSSH ECDSA P-521 cert (Montgomery + CA)");
+    printf("  %-20s %-6s %-7s %s\n", "ssh-rsa-cert", "6-12", "SHA-256", "OpenSSH RSA-2048 cert (multi-GPU exponent stepping)");
 }
 
 // --device-info: every compiled backend by default, or just the requested one.
@@ -489,9 +518,39 @@ static int run_search(const Config &conf) {
         fprintf(stderr, "[WARN] failed to install SIGINT/SIGTERM handlers\n");
     platform_compat::umask_0077();
 
+    if (ssh_vanity::is_ssh_algorithm(conf.algorithm)) {
+        std::string pattern_str = conf.pattern;
+        if (!conf.pattern_file.empty()) {
+            std::string from_file = load_pattern_file(conf.pattern_file);
+            pattern_str = pattern_str.empty() ? from_file : (pattern_str + "|" + from_file);
+        }
+        ssh_vanity::SshCliConfig sconf;
+        sconf.algorithm = conf.algorithm;
+        sconf.pattern = pattern_str;
+        sconf.output_dir = conf.output;
+        sconf.backend = conf.backend;
+        sconf.device_spec = conf.device_spec;
+        sconf.thread_per_block = conf.thread_per_block;
+        sconf.ssh_ca_file = conf.ssh_ca_file;
+        sconf.ssh_pubkey_file = conf.ssh_pubkey_file;
+        sconf.principals = conf.ssh_principals;
+        sconf.key_id = conf.ssh_key_id;
+        sconf.host_cert = conf.ssh_host_cert;
+        sconf.ignore_case = conf.ssh_ignore_case;
+        sconf.dry_run = conf.dry_run;
+        sconf.dump_kernel = conf.dump_kernel;
+        sconf.threads = conf.gpg_thread;
+        sconf.target_count = conf.target_count;
+        volatile int *sig_ptr = reinterpret_cast<volatile int *>(const_cast<sig_atomic_t *>(&g_stop_signal));
+        return ssh_vanity::run_ssh_vanity_cli(sconf, sig_ptr);
+    }
+
     if (!GPGKey::is_supported_algorithm(conf.algorithm))
         throw CliUsageError("unsupported algorithm: " + conf.algorithm +
-                            " (supported: " + GPGKey::supported_algorithms_help() + ")");
+                            " (supported: " + GPGKey::supported_algorithms_help() +
+                            "; SSH: ssh-ed25519|ssh-nistp256|ssh-nistp384|ssh-nistp521|"
+                            "ssh-rsa|ssh-rsa3072|ssh-rsa4096|ssh-cert|ssh-rsa-cert|"
+                            "ssh-nistp256-cert|ssh-nistp384-cert|ssh-nistp521-cert)");
 
     std::string pattern_str = conf.pattern;
     if (!conf.pattern_file.empty()) {
@@ -512,6 +571,9 @@ static int run_search(const Config &conf) {
     // Kernel dialect used by --dump-kernel/--dry-run. The CPU backend has no kernel dialect at
     // all (it evaluates with the shared reference matcher), so it is treated separately.
     const std::string requested_backend = conf.backend;
+    if (requested_backend == "slang" && !conf.dump_kernel && !conf.dry_run)
+        throw CliUsageError("--backend slang is a shader dialect for --dump-kernel/--dry-run; "
+                            "use --backend cuda|vulkan with GPG_CUDA_SLANG=1 or GPG_VULKAN_SLANG=1");
     const bool cpu_dialect = requested_backend == "cpu";
     const GpuBackendKind backend_kind =
         cpu_dialect ? GpuBackendKind::Cuda
@@ -539,7 +601,9 @@ static int run_search(const Config &conf) {
     printf("Algorithm : %s (%u SHA-%s chunk%s)\n",
            canonical_algo.c_str(), est_chunks, popts.sha256 ? "256" : "1",
            est_chunks > 1 ? "s" : "");
-    const char *early_exit = !compiled.can_early_exit_r75
+    const bool has_early_exit =
+        popts.sha256 ? compiled.can_early_exit_r60 : compiled.can_early_exit_r75;
+    const char *early_exit = !has_early_exit
                                  ? "OFF"
                                  : backend_kind == GpuBackendKind::Vulkan
                                        ? (std::getenv("GPG_VULKAN_SUBGROUP") &&
@@ -547,9 +611,10 @@ static int run_search(const Config &conf) {
                                               ? "ON (subgroup opt-in)"
                                               : "OFF (subgroup opt-in)")
                                        : "ON";
-    printf("Pattern   : %zu clause%s | Round-75 Early-Exit: %s | Distinct vars: %s\n",
+    printf("Pattern   : %zu clause%s | Round-%d Early-Exit: %s | Distinct vars: %s\n",
            compiled.clauses.size(),
            compiled.clauses.size() > 1 ? "s" : "",
+           popts.sha256 ? 60 : 75,
            early_exit,
            conf.distinct_vars ? "ON" : "OFF");
     if (compiled.estimated_hit_probability > 0.0) {
@@ -922,9 +987,9 @@ int main(int argc, char *argv[]) {
                 if (conf.backend == "vk")
                     conf.backend = "vulkan"; // short alias
                 if (conf.backend != "auto" && conf.backend != "cuda" && conf.backend != "metal" &&
-                    conf.backend != "vulkan" && conf.backend != "cpu")
+                    conf.backend != "vulkan" && conf.backend != "slang" && conf.backend != "cpu")
                     throw CliUsageError(
-                        "--backend must be auto, cuda, metal, vulkan (vk), or cpu (got '" +
+                        "--backend must be auto, cuda, metal, vulkan (vk), slang, or cpu (got '" +
                         conf.backend + "')");
             } else if (arg == "--list-algorithms") {
                 reject_inline();
@@ -932,6 +997,20 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--device-info") {
                 reject_inline();
                 conf.device_info = true;
+            } else if (arg == "--ssh-ca") {
+                conf.ssh_ca_file = value(arg);
+            } else if (arg == "--ssh-pubkey") {
+                conf.ssh_pubkey_file = value(arg);
+            } else if (arg == "--ssh-principals") {
+                conf.ssh_principals = value(arg);
+            } else if (arg == "--ssh-key-id") {
+                conf.ssh_key_id = value(arg);
+            } else if (arg == "--ssh-host-cert") {
+                reject_inline();
+                conf.ssh_host_cert = true;
+            } else if (arg == "--ssh-ignore-case") {
+                reject_inline();
+                conf.ssh_ignore_case = true;
             } else if (arg == "--") {
                 for (int j = i + 1; j < argc; j++)
                     positional.emplace_back(argv[j]);

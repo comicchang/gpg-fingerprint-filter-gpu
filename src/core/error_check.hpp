@@ -1,5 +1,5 @@
-#ifndef _ERROR_CHECK_HPP_
-#define _ERROR_CHECK_HPP_
+#ifndef GPG_FILTER_ERROR_CHECK_HPP_
+#define GPG_FILTER_ERROR_CHECK_HPP_
 
 #include <stdexcept>
 #include <string>

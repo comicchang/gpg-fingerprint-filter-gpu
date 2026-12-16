@@ -1,6 +1,13 @@
 name: Fast CI
 
 on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "LICENSE"
+      - "NOTICE"
   pull_request:
     branches: [master]
     paths-ignore:
@@ -15,8 +22,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux-cpu:
-    name: Linux CPU build + tests
+  linux-cpu-and-vulkan-spirv:
+    name: Linux CPU + Vulkan SPIR-V + Static Backends
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -27,16 +34,28 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgcrypt20-dev pkg-config cmake g++
+          sudo apt-get install -y libgcrypt20-dev libvulkan-dev glslang-tools spirv-tools pkg-config cmake g++
 
-      - name: Configure
+      - name: Configure (Plugin Backends + Vulkan)
         run: >-
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           -DENABLE_CUDA=OFF
-          -DENABLE_METAL=OFF -DENABLE_VULKAN=OFF
+          -DENABLE_METAL=OFF
+          -DENABLE_VULKAN=ON
 
-      - name: Build
+      - name: Build (Plugin Backends + Vulkan)
         run: cmake --build build --config Release --parallel
 
-      - name: Test
+      - name: Test (CPU Shims + Mandatory SPIR-V Validation)
+        env:
+          GPG_REQUIRE_SHADER_TOOLS: "1"
         run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Configure & Build (Static Backends Gate)
+        run: |
+          cmake -S . -B build-static -DCMAKE_BUILD_TYPE=Release \
+            -DGPG_STATIC_BACKENDS=ON \
+            -DENABLE_CUDA=OFF \
+            -DENABLE_METAL=OFF \
+            -DENABLE_VULKAN=ON
+          cmake --build build-static --config Release --parallel

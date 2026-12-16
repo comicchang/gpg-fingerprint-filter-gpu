@@ -50,8 +50,7 @@ if(APPLE AND NOT DEFINED ENABLE_METAL)
     set(ENABLE_METAL ON CACHE BOOL "Apple Metal backend (runtime MSL JIT)")
 endif()
 
-if(NOT DEFINED ENABLE_CUDA)
-    set(ENABLE_CUDA OFF CACHE BOOL "CUDA/NVRTC backend")
+if(NOT DEFINED ENABLE_CUDA OR ENABLE_CUDA)
     find_path(CUDA_INCLUDE_DIR cuda.h
               HINTS ${CUDA_PATH} $ENV{CUDA_PATH} $ENV{CUDA_HOME} /usr/local/cuda /opt/cuda
               PATH_SUFFIXES include)
@@ -61,21 +60,32 @@ if(NOT DEFINED ENABLE_CUDA)
     find_library(CUDA_LIBRARY cuda
                  HINTS ${CUDA_PATH} $ENV{CUDA_PATH} $ENV{CUDA_HOME} /usr/local/cuda /opt/cuda
                  PATH_SUFFIXES lib64 lib lib64/stubs lib/stubs)
-    if(CUDA_INCLUDE_DIR AND NVRTC_LIBRARY AND CUDA_LIBRARY)
-        set(ENABLE_CUDA ON CACHE BOOL "CUDA/NVRTC backend" FORCE)
+    if(NOT DEFINED ENABLE_CUDA)
+        if(CUDA_INCLUDE_DIR AND NVRTC_LIBRARY AND CUDA_LIBRARY)
+            set(ENABLE_CUDA ON CACHE BOOL "CUDA/NVRTC backend" FORCE)
+        else()
+            set(ENABLE_CUDA OFF CACHE BOOL "CUDA/NVRTC backend")
+        endif()
+    elseif(ENABLE_CUDA AND NOT (CUDA_INCLUDE_DIR AND NVRTC_LIBRARY AND CUDA_LIBRARY))
+        message(FATAL_ERROR "ENABLE_CUDA=ON requested, but cuda.h / libnvrtc / libcuda were not found.")
     endif()
 endif()
 
-if(NOT DEFINED ENABLE_VULKAN)
-    set(ENABLE_VULKAN OFF CACHE BOOL "Vulkan compute backend (runtime GLSL -> SPIR-V)")
+if(NOT DEFINED ENABLE_VULKAN OR ENABLE_VULKAN)
     find_path(VULKAN_INCLUDE_DIR vulkan/vulkan.h
               HINTS ${VULKAN_SDK} $ENV{VULKAN_SDK} /opt/homebrew /usr/local
               PATH_SUFFIXES include)
     find_library(VULKAN_LIBRARY vulkan
                  HINTS ${VULKAN_SDK} $ENV{VULKAN_SDK} /opt/homebrew /usr/local
                  PATH_SUFFIXES lib lib64)
-    if(VULKAN_INCLUDE_DIR AND VULKAN_LIBRARY)
-        set(ENABLE_VULKAN ON CACHE BOOL "Vulkan compute backend (runtime GLSL -> SPIR-V)" FORCE)
+    if(NOT DEFINED ENABLE_VULKAN)
+        if(VULKAN_INCLUDE_DIR AND VULKAN_LIBRARY)
+            set(ENABLE_VULKAN ON CACHE BOOL "Vulkan compute backend (runtime GLSL -> SPIR-V)" FORCE)
+        else()
+            set(ENABLE_VULKAN OFF CACHE BOOL "Vulkan compute backend (runtime GLSL -> SPIR-V)")
+        endif()
+    elseif(ENABLE_VULKAN AND NOT (VULKAN_INCLUDE_DIR AND VULKAN_LIBRARY))
+        message(FATAL_ERROR "ENABLE_VULKAN=ON requested, but vulkan/vulkan.h or libvulkan was not found.")
     endif()
 endif()
 if(ENABLE_VULKAN)
@@ -109,7 +119,7 @@ set(CORE_SOURCES
 
 set(PLUGIN_CORE_SOURCES ${CORE_SOURCES})
 
-set(HOST_SOURCES src/main.cpp src/backends/cpu_runner.cpp)
+set(HOST_SOURCES src/main.cpp src/core/ssh_vanity.cpp src/backends/cpu_runner.cpp)
 set(HOST_DEFINES ENABLE_CPU=1)
 set(HOST_INCLUDE_DIRS)
 set(HOST_LIBS Threads::Threads ${GPG_GCRYPT_LIBRARIES} ${GPG_PLATFORM_LIBS} ${CMAKE_DL_LIBS})
@@ -204,7 +214,7 @@ endif()
 
 # ---- Tests: always pure CPU + libgcrypt (dialect shims + CpuDeviceRunner + plugin loader) ----
 enable_testing()
-add_executable(test_all tests/test_all.cpp ${CORE_SOURCES} src/backends/cpu_runner.cpp)
+add_executable(test_all tests/test_all.cpp src/core/ssh_vanity.cpp ${CORE_SOURCES} src/backends/cpu_runner.cpp)
 target_compile_definitions(test_all PRIVATE ENABLE_CPU=1)
 target_include_directories(test_all PRIVATE ${GPG_INTERNAL_INCLUDES} ${GPG_GCRYPT_INCLUDE_DIRS})
 target_link_directories(test_all PRIVATE ${GPG_GCRYPT_LIBRARY_DIRS})

@@ -1,5 +1,5 @@
-#ifndef _KEY_TEST_HPP_
-#define _KEY_TEST_HPP_
+#ifndef GPG_FILTER_CUDA_RUNNER_HPP_
+#define GPG_FILTER_CUDA_RUNNER_HPP_
 
 #include <cstdint>
 #include <map>
@@ -23,7 +23,7 @@ using u8 = std::uint8_t;
 
 const char *cuGetErrorName_wrapper(CUresult err);
 
-// Per-GPU asynchronous dual-stream fingerprint search and pattern matching (CUDA/NVRTC).
+// Per-GPU asynchronous fingerprint search and pattern matching (CUDA/NVRTC, 1..2 pipeline slots).
 // Fingerprint words remain in registers until a match is found.
 class CudaDeviceRunner final : public GpuDeviceRunner {
 public:
@@ -52,6 +52,10 @@ public:
 
     // Waits for pipeline slot `slot` to finish and returns the key + all matched timestamps.
     std::optional<CollectedBatch> collect_slot(int slot) override;
+
+    // Submits a pre-built PreparedSearchJob asynchronously and returns raw matched offsets.
+    void submit_async_job(int slot, const PreparedSearchJob &job) override;
+    std::optional<CollectedJobBatch> collect_job_slot(int slot) override;
 
     bool slot_busy(int slot) const override { return slots_[slot].busy; }
 

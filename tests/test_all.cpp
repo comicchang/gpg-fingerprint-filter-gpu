@@ -22,6 +22,7 @@
 #include "pattern_compiler.hpp"
 #include "platform_compat.hpp"
 #include "sha1_precomp.hpp"
+#include "ssh_vanity.hpp"
 
 namespace {
 
@@ -438,6 +439,51 @@ void test_pattern_dsl_and_errors() {
           "v6 exact pattern uses all 64 digits");
     h6[7] = 0;
     check(!v6_exact.matches_cpu(h6.data()), "v6 exact pattern rejects a different final word");
+
+    // Verify check_h4 subsumption pruning collapses redundant multi-clause guards without losing accuracy.
+    {
+        auto count_returns_in_fn = [](const std::string &src, const std::string &fn_sig) -> int {
+            size_t pos = src.find(fn_sig);
+            if (pos == std::string::npos)
+                return -1;
+            size_t end = src.find("\n}\n", pos);
+            if (end == std::string::npos)
+                return -1;
+            int cnt = 0;
+            size_t cur = pos;
+            while ((cur = src.find("return true;", cur)) != std::string::npos && cur < end) {
+                cnt++;
+                cur += 12;
+            }
+            return cnt;
+        };
+
+        const auto p_slide = compile_pattern_spec("x{14}|x{14}.|x{14}..");
+        check(p_slide.can_early_exit_r75, "x{14}|x{14}.|x{14}.. enables Round-75 early exit");
+        const std::string fns_slide = generate_match_functions(GpuBackendKind::Cuda, p_slide);
+        check(count_returns_in_fn(fns_slide, "bool check_h4(u32 h4)") == 1,
+              "x{14}|x{14}.|x{14}.. prunes subsumed guards to 1 check in check_h4");
+        check(count_returns_in_fn(fns_slide, "bool check_full(") == 3,
+              "x{14}|x{14}.|x{14}.. preserves all 3 clauses in check_full");
+        // Verify all 3 windows match and a 13-run is rejected.
+        const std::array<uint32_t, 5> w0 = {0, 0, 0, 0x12AAAAAAu, 0xAAAAAAAAu};
+        const std::array<uint32_t, 5> w1 = {0, 0, 0, 0x1AAAAAAAu, 0xAAAAAAA2u};
+        const std::array<uint32_t, 5> w2 = {0, 0, 0, 0xAAAAAAAAu, 0xAAAAAA12u};
+        const std::array<uint32_t, 5> no = {0, 0, 0, 0x123AAAAAu, 0xAAAAAAAAu};
+        check(p_slide.matches_cpu(w0.data()) && p_slide.matches_cpu(w1.data()) &&
+                  p_slide.matches_cpu(w2.data()) && !p_slide.matches_cpu(no.data()),
+              "x{14}|x{14}.|x{14}.. matches all 3 sliding windows and rejects 13-run");
+
+        const auto p_lit_sub = compile_pattern_spec("deadbeef|....beef");
+        const std::string fns_lit = generate_match_functions(GpuBackendKind::Cuda, p_lit_sub);
+        check(count_returns_in_fn(fns_lit, "bool check_h4(u32 h4)") == 1,
+              "deadbeef|....beef prunes stronger literal guard in check_h4");
+
+        const auto p_disj = compile_pattern_spec("deadbeef|cafebabe");
+        const std::string fns_disj = generate_match_functions(GpuBackendKind::Cuda, p_disj);
+        check(count_returns_in_fn(fns_disj, "bool check_h4(u32 h4)") == 2,
+              "deadbeef|cafebabe keeps both disjoint guards in check_h4");
+    }
 }
 
 // Ground truth for a fused-kernel test window: fingerprints from libgcrypt (v4) or the
@@ -552,7 +598,31 @@ void test_sha256_multiblock_builder() {
                 break;
         }
         check(words_ok, "sha256_builder_" + std::to_string(n) + " padded words match");
+
+        // Verify precomputed Block 0 folding + Block 1 wk[64] match libgcrypt SHA-256 bit-for-bit.
+        for (uint32_t ts : {0u, 1u, 0x6500FFFFu, 0x65010000u, 0xFFFFFFFFu}) {
+            std::vector<uint8_t> msg = packet;
+            msg[6] = static_cast<uint8_t>(ts >> 24);
+            msg[7] = static_cast<uint8_t>(ts >> 16);
+            msg[8] = static_cast<uint8_t>(ts >> 8);
+            msg[9] = static_cast<uint8_t>(ts);
+            std::array<uint8_t, 32> ref_digest{};
+            gcry_md_hash_buffer(GCRY_MD_SHA256, ref_digest.data(), msg.data(), msg.size());
+            uint32_t got_words[8] = {};
+            sha256_eval_precomp_cpu(job, ts, got_words);
+            bool eq = true;
+            for (int w = 0; w < 8; w++) {
+                const uint32_t exp_w = (static_cast<uint32_t>(ref_digest[w * 4 + 0]) << 24) |
+                                       (static_cast<uint32_t>(ref_digest[w * 4 + 1]) << 16) |
+                                       (static_cast<uint32_t>(ref_digest[w * 4 + 2]) << 8) |
+                                       static_cast<uint32_t>(ref_digest[w * 4 + 3]);
+                if (got_words[w] != exp_w)
+                    eq = false;
+            }
+            check(eq, "sha256_eval_precomp_cpu matches libgcrypt for n=" + std::to_string(n));
+        }
     }
+    check(sizeof(Sha256SearchJob) < 4096u, "Sha256SearchJob stays under CUDA 4 KiB arg limit");
 
     bool threw = false;
     try {
@@ -815,6 +885,17 @@ void test_generated_metal_kernel_on_cpu() {
         } else {
             check(has_substr(msl, "static inline u32 rotr32(u32 x, u32 n) {\n    return rotate(x, 32u - n);"),
                   tc.name + " maps rotr32 to MSL rotate()");
+            check(has_substr(msl, "static inline bool check_h7(u32 h7)"),
+                  tc.name + " emits check_h7 guard for SHA-256");
+            if (pat.can_early_exit_r60) {
+#if GPG_EARLY_EXIT_MODE == 3
+                check(has_substr(msl, "if (!pass_r60) continue;"),
+                      tc.name + " emits the Round-60 per-thread early exit");
+#else
+                check(has_substr(msl, "warp_all(!pass_r60)"),
+                      tc.name + " emits the Round-60 simd_all early exit");
+#endif
+            }
         }
 
         // ---- Execution through a CPU dialect shim ----
@@ -1305,7 +1386,7 @@ void test_sha256_multiblock_vulkan_kernel_on_cpu() {
         const std::string vk =
             generate_fused_kernel(GpuBackendKind::Vulkan, job.n_blocks, pat);
         check(has_substr(vk, "u32 w[768];") &&
-                  has_substr(vk, "for (u32 b = 2u; b < job.n_blocks; ++b)"),
+                  has_substr(vk, "for (u32 b = 2u; b + 1u < job.n_blocks; ++b)"),
               "sha256_multiblock_" + std::to_string(n) + " emits the multi-block loop");
 
         const std::string tag = std::to_string(platform_compat::process_id()) + "_mb" +
@@ -1516,17 +1597,19 @@ void test_generated_vulkan_kernel_on_cpu() {
         } else {
             check(has_substr(vk, "const u32 SHA256_IV0 = 0x6A09E667u"),
                   tc.name + " defines SHA-256 constants");
-            check(has_substr(vk, "u32 w[768];"),
-                  tc.name + " flattens up to 48 padded blocks to w[768]");
-            check(has_substr(vk, "for (int i = 0; i < 16; i++) w[i] = job.w[16 + i];"),
-                  tc.name + " reads block 1 from the flat word array");
-            if (chunks > 2) {
-                check(has_substr(vk, "for (u32 b = 2u; b < job.n_blocks; ++b)") &&
-                          has_substr(vk, "job.w[b * 16u + i]"),
-                      tc.name + " loops over blocks 2..n_blocks with constant round indices");
+            check(has_substr(vk, "u32 w[768];") && has_substr(vk, "u32 b1_wk[64];"),
+                  tc.name + " declares precomputed b1_wk[64] and flattened w[768]");
+            check(has_substr(vk, "job.b0_r1_t1_base") && has_substr(vk, "job.b0_w_base_16_30"),
+                  tc.name + " uses constant-folded Block 0 fields");
+            if (chunks == 2) {
+                check(has_substr(vk, "job.b1_wk[0]") && has_substr(vk, "job.b1_wk[60]"),
+                      tc.name + " compresses Block 1 from precomputed b1_wk[0..63]");
             }
-            check(has_substr(vk, "u32[8](SHA256_IV0") && has_substr(vk, "inout u32 st[8]"),
-                  tc.name + " uses GLSL array constructors and inout parameters");
+            if (chunks > 2) {
+                check(has_substr(vk, "for (u32 b = 2u; b + 1u < job.n_blocks; ++b)") &&
+                          has_substr(vk, "u32[8](SHA256_IV0") && has_substr(vk, "inout u32 st[8]"),
+                      tc.name + " loops over intermediate blocks with GLSL array ctors");
+            }
             check(has_substr(vk, "const u32 SHA256_K[64] = u32[64]("),
                   tc.name + " initializes K[] as a GLSL const array");
             check(!has_substr(vk, "for (int i = 0; i < 64; i++)") &&
@@ -1552,10 +1635,9 @@ void test_generated_vulkan_kernel_on_cpu() {
             spv.read(reinterpret_cast<char *>(&magic), sizeof(magic));
             check(spv.good() && magic == 0x07230203u, tc.name + " produced a SPIR-V module");
             if (have_spirv_dis) {
-                // SHA-256's block-copy loop is intentional; its round schedule must stay
-                // constant-indexed. SHA-1 has no allowed dynamic Function access at all.
-                const std::string allowed = sha256 ? "%w_0" : "";
-                check(!has_dynamic_function_access(spv_path, allowed),
+                // Unrolled constant indices leave ZERO dynamic Function-array accesses in SPIR-V
+                // across both SHA-1 and SHA-256.
+                check(!has_dynamic_function_access(spv_path, ""),
                       tc.name + " has no dynamic function-array indexing in the unrolled rounds");
             }
             std::remove(src_path.c_str());
@@ -1825,6 +1907,39 @@ int main() {
         std::cout << "      [OK] " << sub_name << " (" << chunks << " chunk"
                   << (chunks > 1 ? "s" : "") << ", subgroupAll, verified " << got_total_count
                   << " hits across " << n_offsets << " offsets)\n";
+
+        // Verify SHA-256 Round-60 subgroupAll early exit compiles to valid SPIR-V as well.
+        const CompiledPattern pat_v6 = compile_pattern_spec("^0*0$|[0-9]{4}", {false, true});
+        check(pat_v6.can_early_exit_r60, "SHA-256 suffix pattern enables Round-60 early-exit");
+        const CompiledPattern pat_v6_neg = compile_pattern_spec("*bed*", {false, true});
+        check(!pat_v6_neg.can_early_exit_r60, "SHA-256 *bed* disables Round-60 early-exit");
+        for (uint32_t b_cnt : {1u, 2u}) {
+            const std::string vk_r60 =
+                generate_fused_kernel(GpuBackendKind::Vulkan, b_cnt, pat_v6, true);
+            check(has_substr(vk_r60, "#extension GL_KHR_shader_subgroup_vote : require") &&
+                      has_substr(vk_r60, "warp_all(!pass_r60)"),
+                  "SHA-256 Vulkan subgroup emits Round-60 warp_all gate");
+            if (have_glslang) {
+                const std::string tag = std::to_string(platform_compat::process_id()) +
+                                        "_sub256_" + std::to_string(b_cnt);
+                const std::string src_p = "/tmp/test_vk_" + tag + ".comp";
+                const std::string spv_p = "/tmp/test_vk_" + tag + ".spv";
+                {
+                    std::ofstream fout(src_p);
+                    fout << vk_r60;
+                }
+                const std::string cmd = "glslangValidator -V --target-env vulkan1.1 -S comp " +
+                                        src_p + " -o " + spv_p + " >/dev/null 2>&1";
+                check(std::system(cmd.c_str()) == 0,
+                      "SHA-256 Vulkan subgroup compiles to SPIR-V (blocks=" +
+                          std::to_string(b_cnt) + ")");
+                if (have_spirv_dis)
+                    check(!has_dynamic_function_access(spv_p, ""),
+                          "SHA-256 Vulkan subgroup has zero dynamic function-array indexing");
+                std::remove(src_p.c_str());
+                std::remove(spv_p.c_str());
+            }
+        }
     }
 #else
     std::cout << "      [skip] Vulkan subgroup early-exit check requires GPG_EARLY_EXIT_MODE=0\n";
@@ -1895,6 +2010,11 @@ public:
     void ensure_kernel_compiled(u32) override {}
     void submit_async(int slot, GPGKey &&, u32) override { busy_[slot] = true; }
     std::optional<CollectedBatch> collect_slot(int slot) override {
+        busy_[slot] = false;
+        return std::nullopt;
+    }
+    void submit_async_job(int slot, const PreparedSearchJob &) override { busy_[slot] = true; }
+    std::optional<CollectedJobBatch> collect_job_slot(int slot) override {
         busy_[slot] = false;
         return std::nullopt;
     }
@@ -2002,6 +2122,423 @@ extern "C" const GpuBackendPluginV1 *gpg_filter_backend_v1() {
 }
 #endif // !_WIN32
 
+// 11. SSH Base64 SWAR compiler, unified Slang/CUDA/Metal/Vulkan `sha256_vanity_fused`,
+// `submit_async_job` multi-GPU runner API, NIST ECDSA (256/384/521), RSA, Ed25519 & OpenSSH certs.
+void test_ssh_vanity_and_certificates() {
+    std::cout << "[11/11] Testing SSH Base64 SWAR, Slang/GPU runners, ECDSA/RSA/Ed25519 & OpenSSH certs...\n";
+    using namespace ssh_vanity;
+
+    // 11a. Parity matrix algorithm normalization
+    for (const char *a : {"ssh-ed25519", "ssh-nistp256", "ecdsa-sha2-nistp256",
+                          "ssh-nistp384", "ssh-nistp521", "ssh-rsa", "ssh-rsa2048",
+                          "rsa-sha2-256", "rsa-sha2-512", "ssh-rsa3072", "ssh-rsa4096",
+                          "ssh-cert", "ssh-rsa-cert", "ssh-nistp256-cert",
+                          "ssh-nistp384-cert", "ssh-nistp521-cert"}) {
+        check(is_ssh_algorithm(a), std::string("is_ssh_algorithm accepts ") + a);
+    }
+    check(normalize_ssh_algorithm("ecdsa-sha2-nistp256") == "ssh-nistp256",
+          "ecdsa-sha2-nistp256 normalizes to ssh-nistp256");
+    check(normalize_ssh_algorithm("rsa-sha2-512") == "ssh-rsa2048",
+          "rsa-sha2-512 normalizes to ssh-rsa2048");
+
+    // 11b. 6-bit Base64 SWAR difficulty & 43rd-char 4-bit boundary validation
+    const auto p_pre = compile_ssh_pattern_spec("SHA256:^Cafe");
+    check(!p_pre.can_early_exit_r60, "SSH prefix ^Cafe disables Round-60 early-exit");
+    check(p_pre.estimated_difficulty_bits > 23.99 && p_pre.estimated_difficulty_bits < 24.01,
+          "SSH ^Cafe difficulty is 24.00 bits");
+
+    const auto p_suf = compile_ssh_pattern_spec("CafeA$");
+    check(p_suf.can_early_exit_r60, "SSH suffix CafeA$ enables Round-60 early-exit");
+    check(p_suf.estimated_difficulty_bits > 27.99 && p_suf.estimated_difficulty_bits < 28.01,
+          "SSH CafeA$ difficulty is 28.00 bits (4x6 + 4 bits)");
+
+    bool bad_tail_threw = false;
+    try {
+        (void)compile_ssh_pattern_spec("Cafe$"); // 'e' = index 30 (30 & 3 != 0) is unreachable at pos 42
+    } catch (const std::runtime_error &) {
+        bad_tail_threw = true;
+    }
+    check(bad_tail_threw, "SSH suffix Cafe$ rejects unreachable 43rd Base64 character 'e'");
+
+    // Equivalence between `matches_cpu(h)`, `matches_last_word_cpu(h[7])`, and `matches_base64()`
+    const auto p_mix = compile_ssh_pattern_spec("^[A-Z0-9]{2}|*+/A*|[a-z]{2}8$", false, true);
+    for (uint32_t i = 0; i < 1000u; ++i) {
+        uint8_t msg[16] = {};
+        msg[0] = static_cast<uint8_t>(i & 0xFFu);
+        msg[1] = static_cast<uint8_t>((i >> 8) & 0xFFu);
+        msg[2] = 0xA5u;
+        uint8_t dig[32];
+        gcry_md_hash_buffer(GCRY_MD_SHA256, dig, msg, sizeof(msg));
+        uint32_t h[8];
+        for (int w = 0; w < 8; ++w) {
+            h[w] = (static_cast<uint32_t>(dig[w * 4 + 0]) << 24) |
+                   (static_cast<uint32_t>(dig[w * 4 + 1]) << 16) |
+                   (static_cast<uint32_t>(dig[w * 4 + 2]) << 8) |
+                   static_cast<uint32_t>(dig[w * 4 + 3]);
+        }
+        const std::string b64 = sha256_base64_unpadded(msg, sizeof(msg));
+        const bool m_swar = p_mix.matches_cpu(h);
+        const bool m_str = p_mix.matches_base64(b64);
+        check(m_swar == m_str, "SSH SWAR matches_cpu == matches_base64 across random digests");
+        if (m_swar && p_mix.can_early_exit_r60)
+            check(p_mix.matches_last_word_cpu(h[7]), "SSH matches_last_word_cpu is necessary");
+    }
+
+    // 11c. Verify `build_sha256_search_block(..., true)` & `sha256_eval_precomp_cpu(..., true)`
+    // across RSA-2048 (5 blocks), RSA-3072 (7 blocks), and RSA-4096 (9 blocks)
+    for (const auto &rsa_spec : std::vector<std::pair<size_t, uint32_t>>{{256u, 5u}, {384u, 7u}, {512u, 9u}}) {
+        std::vector<uint8_t> fake_n(rsa_spec.first, 0xABu);
+        fake_n[0] |= 0x80u;
+        fake_n.back() |= 0x01u;
+        const uint32_t e_base = 0x7FFFFFFFu;
+        const auto base_blob = build_ssh_rsa_pub_blob(e_base, fake_n);
+        const Sha256SearchJob rjob = build_sha256_search_block(base_blob, /*ssh_rsa_mode=*/true);
+        check(rjob.n_blocks == rsa_spec.second,
+              "ssh-rsa" + std::to_string(rsa_spec.first * 8) + " uses " +
+                  std::to_string(rsa_spec.second) + " SHA-256 blocks");
+        for (uint32_t off : {0u, 1u, 17u, 1024u, 65535u}) {
+            const uint32_t e_val = e_base - 2u * off;
+            const auto blob = build_ssh_rsa_pub_blob(e_val, fake_n);
+            uint8_t ref[32];
+            gcry_md_hash_buffer(GCRY_MD_SHA256, ref, blob.data(), blob.size());
+            uint32_t got[8];
+            sha256_eval_precomp_cpu(rjob, e_val, got, /*ssh_rsa_mode=*/true);
+            bool ok = true;
+            for (int w = 0; w < 8; ++w) {
+                const uint32_t ew = (static_cast<uint32_t>(ref[w * 4 + 0]) << 24) |
+                                    (static_cast<uint32_t>(ref[w * 4 + 1]) << 16) |
+                                    (static_cast<uint32_t>(ref[w * 4 + 2]) << 8) |
+                                    static_cast<uint32_t>(ref[w * 4 + 3]);
+                if (got[w] != ew)
+                    ok = false;
+            }
+            check(ok, "sha256_eval_precomp_cpu(ssh_rsa_mode=true) matches libgcrypt SHA-256");
+        }
+    }
+
+    // 11d. Slang codegen checks (OpenPGP + ssh-rsa Base64) & graceful slangc fallback
+    {
+        const CompiledPattern pat_pgp = compile_pattern_spec("deadbeef");
+        const std::string slang_sha1 = generate_fused_kernel(GpuBackendKind::Slang, 1u, pat_pgp);
+        check(has_substr(slang_sha1, "[shader(\"compute\")]") &&
+                  has_substr(slang_sha1, "WaveActiveAllTrue") &&
+                  !has_substr(slang_sha1, "sha1_vanity_fused") &&
+                  has_substr(slang_sha1, "SV_DispatchThreadID"),
+              "Slang SHA-1 kernel emits compute entry point & WaveActiveAllTrue");
+
+        PatternCompileOptions rsa_opts;
+        rsa_opts.base64 = true;
+        rsa_opts.sha256 = true;
+        rsa_opts.ssh_rsa_mode = true;
+        const CompiledPattern pat_rsa = compile_pattern_spec("[A-Z]A$", rsa_opts);
+        const std::string slang_rsa = generate_fused_kernel(GpuBackendKind::Slang, 5u, pat_rsa);
+        check(has_substr(slang_rsa, "[shader(\"compute\")]") &&
+                  has_substr(slang_rsa, "base_time - 2u * off") &&
+                  has_substr(slang_rsa, "WaveActiveAllTrue"),
+              "Slang SHA-256 ssh-rsa kernel emits odd-exponent stepping");
+
+        if (!tool_available("slangc")) {
+            std::string log;
+            check(compile_slang_to_spirv(slang_rsa, log).empty() && !log.empty(),
+                  "compile_slang_to_spirv returns empty + diagnostic when slangc is absent");
+            check(compile_slang_to_ptx(slang_rsa, 86, log).empty() && !log.empty(),
+                  "compile_slang_to_ptx returns empty + diagnostic when slangc is absent");
+        }
+    }
+
+#if !defined(_WIN32)
+    // 11e. Compile unified `sha256_vanity_fused` (ssh_rsa_mode=true) Vulkan GLSL 4.50 to SPIR-V
+    // (subgroup OFF and ON) and execute CUDA dialect on CPU shim against `sha256_eval_precomp_cpu`.
+    {
+        std::vector<uint8_t> fake_n(256, 0xABu);
+        fake_n[0] |= 0x80u;
+        fake_n[255] |= 0x01u;
+        const uint32_t e_base = 0x7FFFFFFFu;
+        const Sha256SearchJob rjob =
+            build_sha256_search_block(build_ssh_rsa_pub_blob(e_base, fake_n), true);
+
+        PatternCompileOptions rsa_opts;
+        rsa_opts.base64 = true;
+        rsa_opts.sha256 = true;
+        rsa_opts.ssh_rsa_mode = true;
+        const CompiledPattern pat_r60 = compile_pattern_spec("[A-Z]A$", rsa_opts);
+        check(pat_r60.can_early_exit_r60 && pat_r60.ssh_rsa_mode,
+              "[A-Z]A$ enables Round-60 early-exit in ssh_rsa_mode");
+
+        const bool have_glslang = tool_available("glslangValidator");
+        const bool have_spirv_dis = tool_available("spirv-dis");
+        for (bool sub : {false, true}) {
+            const std::string vk_src =
+                generate_fused_kernel(GpuBackendKind::Vulkan, 5u, pat_r60, sub);
+            check(has_substr(vk_src, "base_time - 2u * off"),
+                  "Vulkan sha256_vanity_fused emits ssh_rsa_mode exponent stepping");
+            if (have_glslang) {
+                const std::string tag =
+                    std::to_string(platform_compat::process_id()) + (sub ? "_ssh_sub" : "_ssh");
+                const std::string sp = "/tmp/test_vk_" + tag + ".comp";
+                const std::string out_spv = "/tmp/test_vk_" + tag + ".spv";
+                {
+                    std::ofstream f(sp);
+                    f << vk_src;
+                }
+                const std::string cmd =
+                    "glslangValidator -V --target-env vulkan1.1 -S comp " + sp + " -o " +
+                    out_spv + " >/dev/null 2>&1";
+                check(std::system(cmd.c_str()) == 0,
+                      std::string("unified sha256_vanity_fused (ssh_rsa) compiles to SPIR-V (subgroup=") +
+                          (sub ? "ON)" : "OFF)"));
+                if (have_spirv_dis)
+                    check(!has_dynamic_function_access(out_spv, ""),
+                          "sha256_vanity_fused (ssh_rsa) SPIR-V has zero dynamic function-array indexing");
+                std::remove(sp.c_str());
+                std::remove(out_spv.c_str());
+            }
+        }
+
+        // Execute unified CUDA dialect `sha256_vanity_fused` on CPU shim over 1,024 offsets
+        const std::string cuda_src =
+            generate_fused_kernel(GpuBackendKind::Cuda, 5u, pat_r60, false);
+        std::vector<uint32_t> exp_offs;
+        for (uint32_t off = 0; off < 1024u; ++off) {
+            uint32_t h[8];
+            sha256_eval_precomp_cpu(rjob, e_base - 2u * off, h, true);
+            if (pat_r60.matches_cpu(h))
+                exp_offs.push_back(off);
+        }
+        check(!exp_offs.empty(), "sha256_vanity_fused (ssh_rsa) test window has >= 1 expected hit");
+
+        const std::string tag = std::to_string(platform_compat::process_id()) + "_ssh_cuda";
+        const std::string cpp_p = "/tmp/test_" + tag + ".cpp";
+        const std::string bin_p = "/tmp/test_" + tag + ".bin";
+        const std::string job_p = "/tmp/test_" + tag + ".job";
+        {
+            std::ofstream jf(job_p, std::ios::binary);
+            jf.write(reinterpret_cast<const char *>(&rjob), sizeof(rjob));
+        }
+        {
+            std::ofstream f(cpp_p);
+            f << R"CPP(
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#define CPU_SHIM_MODE
+#define __device__
+#define __global__
+#define __forceinline__ inline
+struct Dim3 { unsigned int x; };
+static thread_local Dim3 blockIdx{0}, blockDim{1}, threadIdx{0}, gridDim{1};
+inline unsigned int lop3_ch(unsigned int b, unsigned int c, unsigned int d) { return d ^ (b & (c ^ d)); }
+inline unsigned int lop3_xor3(unsigned int a, unsigned int b, unsigned int c) { return a ^ b ^ c; }
+inline unsigned int lop3_maj(unsigned int b, unsigned int c, unsigned int d) { return (b & c) | (b & d) | (c & d); }
+inline int __all_sync(unsigned int, int pred) { return pred != 0; }
+inline unsigned int atomicAdd(unsigned int *p, unsigned int v) { unsigned int old = *p; *p += v; return old; }
+)CPP" << cuda_src << R"CPP(
+int main() {
+    KernelJobArgs job{};
+    std::FILE *fp = std::fopen(")CPP" << job_p << R"CPP(", "rb");
+    if (!fp || std::fread(&job, sizeof(job), 1, fp) != 1) return 2;
+    std::fclose(fp);
+    MatchBuffer out{};
+    gridDim.x = 2; blockDim.x = 32;
+    for (unsigned int bx = 0; bx < gridDim.x; ++bx) {
+        blockIdx.x = bx;
+        for (unsigned int tx = 0; tx < blockDim.x; ++tx) {
+            threadIdx.x = tx;
+            sha256_vanity_fused(job, )CPP" << e_base << R"CPP(u, 1024u, &out);
+        }
+    }
+    std::printf("%u", out.count);
+    for (unsigned int i = 0; i < out.count && i < MAX_MATCHES; ++i) std::printf(" %u", out.offsets[i]);
+    std::printf("\n");
+    return 0;
+}
+)CPP";
+        }
+        const char *cxx_env = std::getenv("CXX");
+        const std::string cxx = (cxx_env && *cxx_env) ? cxx_env : "c++";
+        check(std::system((cxx + " -std=c++17 -O2 -Wall -Wextra -Werror " + cpp_p + " -o " + bin_p).c_str()) == 0,
+              "compile CUDA sha256_vanity_fused (ssh_rsa) on CPU shim");
+        FILE *pipe = popen(bin_p.c_str(), "r");
+        check(pipe != nullptr, "run CUDA sha256_vanity_fused (ssh_rsa) harness");
+        char line[4096] = {};
+        check(std::fgets(line, sizeof(line), pipe) != nullptr, "read sha256_vanity_fused output");
+        check(pclose(pipe) == 0, "sha256_vanity_fused harness exit 0");
+        std::istringstream iss(line);
+        uint32_t cnt = 0;
+        iss >> cnt;
+        std::vector<uint32_t> got;
+        uint32_t v = 0;
+        while (iss >> v)
+            got.push_back(v);
+        std::sort(got.begin(), got.end());
+        check(cnt == exp_offs.size() && got == exp_offs,
+              "CUDA sha256_vanity_fused (ssh_rsa) matches exact CPU reference offsets");
+        std::remove(cpp_p.c_str());
+        std::remove(bin_p.c_str());
+        std::remove(job_p.c_str());
+    }
+#endif
+
+    // 11f. Test `GpuDeviceRunner::submit_async_job` + `collect_job_slot` with `prepare_raw_sha256_job`
+    {
+        std::vector<uint8_t> fake_n(256, 0xCDu);
+        fake_n[0] |= 0x80u;
+        fake_n[255] |= 0x01u;
+        const uint32_t e_base = 0x7FFFFFFFu;
+        const auto blob = build_ssh_rsa_pub_blob(e_base, fake_n);
+
+        PatternCompileOptions rsa_opts;
+        rsa_opts.base64 = true;
+        rsa_opts.sha256 = true;
+        rsa_opts.ssh_rsa_mode = true;
+        const CompiledPattern pat_rsa = compile_pattern_spec("[A-Z]A$", rsa_opts);
+
+        std::vector<uint32_t> exp_offs;
+        const Sha256SearchJob rjob = build_sha256_search_block(blob, true);
+        for (uint32_t off = 0; off < 1024u; ++off) {
+            uint32_t h[8];
+            sha256_eval_precomp_cpu(rjob, e_base - 2u * off, h, true);
+            if (pat_rsa.matches_cpu(h))
+                exp_offs.push_back(off);
+        }
+        check(!exp_offs.empty(), "submit_async_job test window has >= 1 hit");
+
+        for (const auto &bname : available_gpu_backends()) {
+            if (list_gpu_devices(bname).empty())
+                continue;
+            auto runner = create_gpu_runner(bname, 0, 1024u, 64u, pat_rsa);
+            runner->ensure_kernel_compiled(5u);
+            auto job = prepare_raw_sha256_job(blob, pat_rsa, e_base, 1024u);
+            runner->submit_async_job(0, std::move(job));
+            auto res = runner->collect_job_slot(0);
+            check(res.has_value() && res->tested_count == 1024u,
+                  bname + " submit_async_job tested_count == 1024");
+            auto got_offs = res->matched_offsets;
+            std::sort(got_offs.begin(), got_offs.end());
+            check(got_offs == exp_offs,
+                  bname + " submit_async_job matched offsets equal CPU reference");
+            std::cout << "      [OK] submit_async_job verified on backend '" << bname
+                      << "' (" << got_offs.size() << " hits)\n";
+        }
+    }
+
+    // 11g. End-to-end key & OpenSSH certificate generation + native `ssh-keygen` verification
+    const auto easy_ed = compile_ssh_pattern_spec("^AB");      // 12 bits (~4096 keys)
+    const auto easy_rsa = compile_ssh_pattern_spec("^CD");     // 12 bits (~4096 exponents)
+    const auto easy_cert = compile_ssh_pattern_spec("^EF");    // 12 bits (~4096 candidates)
+    const auto easy_ec = compile_ssh_pattern_spec("^A");       // 6 bits (~64 points, fast Montgomery test)
+
+    const auto ed_mat = search_ssh_ed25519_vanity(easy_ed, 4, "test-ed");
+    check(ed_mat.fingerprint.rfind("SHA256:AB", 0) == 0, "ssh-ed25519 matches ^AB");
+
+    const auto p256_mat = search_ssh_ecdsa_vanity(easy_ec, 256, 2, "test-p256");
+    check(p256_mat.fingerprint.rfind("SHA256:A", 0) == 0, "ssh-nistp256 matches ^A");
+
+    const auto p384_mat = search_ssh_ecdsa_vanity(easy_ec, 384, 2, "test-p384");
+    check(p384_mat.fingerprint.rfind("SHA256:A", 0) == 0, "ssh-nistp384 matches ^A");
+
+    const auto p521_mat = search_ssh_ecdsa_vanity(easy_ec, 521, 2, "test-p521");
+    check(p521_mat.fingerprint.rfind("SHA256:A", 0) == 0, "ssh-nistp521 matches ^A");
+
+    const auto rsa_mat = search_ssh_rsa_vanity(easy_rsa, 2048, 4, "test-rsa", nullptr, "auto", "0", 256u);
+    check(rsa_mat.fingerprint.rfind("SHA256:CD", 0) == 0, "ssh-rsa2048 matches ^CD (auto backend)");
+
+    // Mode 1: Fresh user key + OpenSSH certificate (`ssh-keygen -lf` displays `SHA256:EF...`)
+    const auto cert_mat = search_ssh_cert_vanity(easy_cert, 4, "alice,ops", "test-cert", false);
+    check(cert_mat.fingerprint.rfind("SHA256:EF", 0) == 0 &&
+              cert_mat.openssh_key_fpr == cert_mat.fingerprint,
+          "ssh-cert fresh-key mode matches ^EF on OpenSSH key fingerprint");
+
+    // Mode 2: Fixed existing user `.pub` key -> precomputed-nonce Montgomery ECDSA P-256 search
+    const auto fixed_cert_mat = search_ssh_cert_vanity(
+        easy_cert, 4, "bob", "fixed-cert", false, ed_mat.public_key_line, cert_mat.ca_private_key_pem);
+    check(fixed_cert_mat.cert_blob_fpr.rfind("SHA256:EF", 0) == 0 &&
+              fixed_cert_mat.openssh_key_fpr == ed_mat.fingerprint,
+          "ssh-cert fixed-pubkey mode matches ^EF on raw cert blob while preserving user key");
+
+    // Mode 3: Fixed existing user `.pub` key + Ed25519 CA (`--ssh-ca` Ed25519)
+    const auto ed_ca_cert_mat = search_ssh_cert_vanity(
+        easy_ec, 2, "carol", "ed-ca-cert", false, ed_mat.public_key_line, ed_mat.private_key_pem);
+    check(ed_ca_cert_mat.cert_blob_fpr.rfind("SHA256:A", 0) == 0 &&
+              ed_ca_cert_mat.openssh_key_fpr == ed_mat.fingerprint,
+          "ssh-cert Ed25519 CA mode matches ^A on raw cert blob");
+
+#if !defined(_WIN32)
+    if (tool_available("ssh-keygen")) {
+        const std::string dir =
+            "/tmp/test_ssh_e2e_" + std::to_string(platform_compat::process_id());
+        check(std::system(("mkdir -p '" + dir + "' && chmod 700 '" + dir + "'").c_str()) == 0,
+              "create temp ssh-keygen verification dir");
+        auto write_f = [&](const std::string &p, const std::string &s) {
+            std::ofstream f(p, std::ios::binary);
+            f << s;
+            f.close();
+            std::system(("chmod 600 '" + p + "'").c_str());
+        };
+        write_f(dir + "/id_ed", ed_mat.private_key_pem);
+        write_f(dir + "/id_ed.pub", ed_mat.public_key_line);
+        write_f(dir + "/id_p256", p256_mat.private_key_pem);
+        write_f(dir + "/id_p256.pub", p256_mat.public_key_line);
+        write_f(dir + "/id_p384", p384_mat.private_key_pem);
+        write_f(dir + "/id_p384.pub", p384_mat.public_key_line);
+        write_f(dir + "/id_p521", p521_mat.private_key_pem);
+        write_f(dir + "/id_p521.pub", p521_mat.public_key_line);
+        write_f(dir + "/id_rsa", rsa_mat.private_key_pem);
+        write_f(dir + "/id_rsa.pub", rsa_mat.public_key_line);
+        write_f(dir + "/id_cert.pub", cert_mat.cert_line);
+        write_f(dir + "/id_fixed_cert.pub", fixed_cert_mat.cert_line);
+        write_f(dir + "/id_ed_ca_cert.pub", ed_ca_cert_mat.cert_line);
+
+        auto run_capture = [](const std::string &cmd) {
+            std::string out;
+            FILE *p = popen(cmd.c_str(), "r");
+            if (!p)
+                return out;
+            char buf[512];
+            while (std::fgets(buf, sizeof(buf), p))
+                out += buf;
+            pclose(p);
+            return out;
+        };
+
+        check(has_substr(run_capture("ssh-keygen -lf '" + dir + "/id_ed.pub'"), ed_mat.fingerprint),
+              "ssh-keygen -lf agrees with ssh-ed25519 vanity fingerprint");
+        check(has_substr(run_capture("ssh-keygen -lf '" + dir + "/id_p256.pub'"), p256_mat.fingerprint),
+              "ssh-keygen -lf agrees with ssh-nistp256 vanity fingerprint");
+        check(has_substr(run_capture("ssh-keygen -lf '" + dir + "/id_p384.pub'"), p384_mat.fingerprint),
+              "ssh-keygen -lf agrees with ssh-nistp384 vanity fingerprint");
+        check(has_substr(run_capture("ssh-keygen -lf '" + dir + "/id_p521.pub'"), p521_mat.fingerprint),
+              "ssh-keygen -lf agrees with ssh-nistp521 vanity fingerprint");
+        check(has_substr(run_capture("ssh-keygen -lf '" + dir + "/id_rsa.pub'"), rsa_mat.fingerprint),
+              "ssh-keygen -lf agrees with ssh-rsa2048 vanity fingerprint");
+        check(has_substr(run_capture("ssh-keygen -lf '" + dir + "/id_cert.pub'"), cert_mat.fingerprint),
+              "ssh-keygen -lf agrees with ssh-cert vanity fingerprint");
+        const std::string cert_inspect = run_capture("ssh-keygen -Lf '" + dir + "/id_cert.pub'");
+        check(has_substr(cert_inspect, cert_mat.fingerprint) &&
+                  has_substr(cert_inspect, "alice") && has_substr(cert_inspect, "ops"),
+              "ssh-keygen -Lf validates ssh-ed25519-cert-v01@openssh.com structure & principals");
+        const std::string fixed_inspect =
+            run_capture("ssh-keygen -Lf '" + dir + "/id_fixed_cert.pub'");
+        check(has_substr(fixed_inspect, ed_mat.fingerprint) && has_substr(fixed_inspect, "bob"),
+              "ssh-keygen -Lf validates fixed-pubkey Montgomery-signed OpenSSH certificate");
+        const std::string ed_ca_inspect =
+            run_capture("ssh-keygen -Lf '" + dir + "/id_ed_ca_cert.pub'");
+        check(has_substr(ed_ca_inspect, ed_mat.fingerprint) &&
+                  has_substr(ed_ca_inspect, "carol") &&
+                  has_substr(ed_ca_inspect, "ED25519"),
+              "ssh-keygen -Lf validates Ed25519-CA-signed OpenSSH certificate");
+        for (const char *stem : {"id_ed", "id_p256", "id_p384", "id_p521", "id_rsa"}) {
+            check(std::system((std::string("ssh-keygen -y -f '") + dir + "/" + stem +
+                               "' | diff -q - '" + dir + "/" + stem + ".pub' >/dev/null").c_str()) == 0,
+                  std::string("ssh-keygen -y derives identical .pub for ") + stem);
+        }
+
+        std::system(("rm -rf '" + dir + "'").c_str());
+        std::cout << "      [OK] ssh-keygen -lf / -Lf / -y verified Ed25519, NIST P-256/384/521, RSA & OpenSSH certs\n";
+    }
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -2025,9 +2562,10 @@ int main() {
     test_sha256_multiblock_vulkan_kernel_on_cpu();
     test_backend_plugin_hotload();
 #else
-    std::cout << "[5-6,9-10/10] Skipped generated-kernel and plugin hot-load harnesses: "
+    std::cout << "[5-6,9-10/11] Skipped generated-kernel and plugin hot-load harnesses: "
                  "they require a POSIX C++ toolchain.\n";
 #endif
+    test_ssh_vanity_and_certificates();
 
     std::cout << "\nALL TESTS PASSED (" << g_pass << " assertions verified)!\n";
     return 0;

@@ -1,5 +1,5 @@
-#ifndef _GPU_RUNNER_HPP_
-#define _GPU_RUNNER_HPP_
+#ifndef GPG_FILTER_GPU_RUNNER_HPP_
+#define GPG_FILTER_GPU_RUNNER_HPP_
 
 #include <cstddef>
 #include <cstdint>
@@ -49,7 +49,9 @@ static_assert(offsetof(GpuMatchBuffer, offsets) == 4 &&
                   sizeof(GpuMatchBuffer) == 4 + GPU_MAX_MATCHES * 4,
               "GpuMatchBuffer must stay layout-identical to the emitted device MatchBuffer");
 
-// Per-device asynchronous dual-slot fingerprint search and pattern matching.
+struct PreparedSearchJob;
+
+// Per-device asynchronous fingerprint search and pattern matching (NUM_SLOTS = 1 or 2).
 // Fingerprint words remain in registers until a match is found.
 class GpuDeviceRunner {
 public:
@@ -59,6 +61,14 @@ public:
     struct CollectedBatch {
         GPGKey key;
         std::vector<u32> matched_timestamps;
+        u32 tested_count = 0;
+    };
+
+    // Result of a raw PreparedSearchJob submission (e.g. OpenSSH RSA exponent search).
+    // `matched_offsets` contains raw kernel offsets in [0, total_offsets), sorted ascending.
+    struct CollectedJobBatch {
+        std::vector<u32> matched_offsets;
+        u32 base_time = 0;
         u32 tested_count = 0;
     };
 
@@ -76,6 +86,12 @@ public:
 
     // Waits for pipeline slot `slot` to finish and returns the key + all matched timestamps.
     virtual std::optional<CollectedBatch> collect_slot(int slot) = 0;
+
+    // Submits a pre-built PreparedSearchJob (e.g. OpenSSH RSA preimage) to `slot` asynchronously.
+    virtual void submit_async_job(int slot, const PreparedSearchJob &job) = 0;
+
+    // Waits for a job submitted via submit_async_job() and returns raw matched offsets.
+    virtual std::optional<CollectedJobBatch> collect_job_slot(int slot) = 0;
 
     virtual bool slot_busy(int slot) const = 0;
 };
@@ -109,6 +125,11 @@ struct PreparedSearchJob {
 PreparedSearchJob prepare_search_job(const GPGKey &key, const CompiledPattern &pattern,
                                      u32 base_time, u32 time_offset);
 
+// Builds a raw SHA-256 search job from an arbitrary preimage packet (e.g. OpenSSH RSA wire blob).
+PreparedSearchJob prepare_raw_sha256_job(const std::vector<uint8_t> &packet,
+                                         const CompiledPattern &pattern,
+                                         u32 base_time, u32 time_offset);
+
 // Converts a device match ring buffer into matched timestamps: filters offsets outside the
 // searched window, subtracts them from base_time, sorts descending (newest first) and dedups.
 std::vector<u32> collect_matched_timestamps(const GpuMatchBuffer &mb, u32 base_time,
@@ -119,11 +140,15 @@ std::vector<u32> collect_matched_timestamps(const GpuMatchBuffer &mb, u32 base_t
 std::vector<u32> collect_matched_timestamps(const std::vector<u32> &offsets, u32 base_time,
                                             u32 total_offsets);
 
+// Filters raw matched offsets (< total_offsets), sorts ascending, and deduplicates.
+std::vector<u32> collect_matched_offsets(const GpuMatchBuffer &mb, u32 total_offsets);
+std::vector<u32> collect_matched_offsets(const std::vector<u32> &offsets, u32 total_offsets);
+
 // ---- Plugin ABI -----------------------------------------------------------------------------
 // Every backend module exports `gpg_filter_backend_v1()` (C linkage). The struct is consumed by
 // the same C++17 standard library toolchain that built the host, so abi_version guards stale
 // plugin binaries rather than promising a stable cross-language ABI.
-#define GPG_FILTER_PLUGIN_ABI_VERSION (20u + static_cast<uint32_t>(GPG_PIPELINE_SLOTS))
+#define GPG_FILTER_PLUGIN_ABI_VERSION (22u + static_cast<uint32_t>(GPG_PIPELINE_SLOTS))
 
 // Windows plugins must export the entry point explicitly; POSIX modules rely on default
 // visibility (CMake does not build with -fvisibility=hidden).

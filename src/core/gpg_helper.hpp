@@ -1,5 +1,5 @@
-#ifndef _GPG_HELPER_HPP_
-#define _GPG_HELPER_HPP_
+#ifndef GPG_FILTER_GPG_HELPER_HPP_
+#define GPG_FILTER_GPG_HELPER_HPP_
 
 #include <array>
 #include <atomic>

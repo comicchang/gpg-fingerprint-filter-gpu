@@ -283,6 +283,31 @@ PreparedSearchJob prepare_search_job(const GPGKey &key, const CompiledPattern &p
     return job;
 }
 
+PreparedSearchJob prepare_raw_sha256_job(const std::vector<uint8_t> &packet,
+                                         const CompiledPattern &pattern,
+                                         u32 base_time, u32 time_offset) {
+    if (time_offset == 0)
+        throw std::runtime_error("time_offset must be >= 1");
+    if (!pattern.sha256)
+        throw std::runtime_error("prepare_raw_sha256_job requires a SHA-256 pattern");
+    if (packet.empty())
+        throw std::runtime_error("raw SHA-256 job packet must not be empty");
+
+    PreparedSearchJob job;
+    job.sha256 = true;
+    job.base_time = base_time;
+    if (pattern.ssh_rsa_mode) {
+        // e = base_time - 2 * off; keep e >= 3 so 4-byte odd exponent never wraps below 3.
+        const u32 max_off = base_time >= 3u ? ((base_time - 1u) / 2u) : 1u;
+        job.total_offsets = std::max<u32>(1u, std::min(time_offset, max_off));
+    } else {
+        job.total_offsets = std::max<u32>(1u, std::min(time_offset, base_time));
+    }
+    job.sha256_job = build_sha256_search_block(packet, pattern.ssh_rsa_mode);
+    job.n_chunk = job.sha256_job.n_blocks;
+    return job;
+}
+
 std::vector<u32> collect_matched_timestamps(const std::vector<u32> &offsets, u32 base_time,
                                             u32 total_offsets) {
     std::vector<u32> timestamps;
@@ -302,6 +327,23 @@ std::vector<u32> collect_matched_timestamps(const GpuMatchBuffer &mb, u32 base_t
     const u32 n = std::min(mb.count, GPU_MAX_MATCHES);
     return collect_matched_timestamps(std::vector<u32>(mb.offsets, mb.offsets + n), base_time,
                                       total_offsets);
+}
+
+std::vector<u32> collect_matched_offsets(const std::vector<u32> &offsets, u32 total_offsets) {
+    std::vector<u32> out;
+    out.reserve(offsets.size());
+    for (u32 off : offsets) {
+        if (off < total_offsets)
+            out.push_back(off);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+std::vector<u32> collect_matched_offsets(const GpuMatchBuffer &mb, u32 total_offsets) {
+    const u32 n = std::min(mb.count, GPU_MAX_MATCHES);
+    return collect_matched_offsets(std::vector<u32>(mb.offsets, mb.offsets + n), total_offsets);
 }
 
 #ifndef GPG_FILTER_NO_REGISTRY
