@@ -49,3 +49,6 @@
   `n_iters` hot loops, `kMetalTargetBlocks = 16384`, shared `MTLCommandQueue`, `commandBufferWithUnretainedReferences`,
   and 4-byte match-count reset (`ed25519-v6`: `1.35 → 1.49 GH/s` CLI / `1.55 GH/s` GPU `+12.4%`; `ed448`:
   `790 → 836 MH/s` CLI / `862 MH/s` GPU `+8.6%`; `ed25519` GPU kernel `4.70 GH/s`).
+- Verified balanced `RND*_2` add tree on Pascal `sm_61` GP102 (2× GTX 1080 Ti: `-31 IADD`, `+1.76%` IPC,
+  `11.49 GH/s` heat-soaked @ 83–84°C / `6.65 GH/s` single-card @ 1835 MHz) and documented GP102 instruction
+  pipe rates (`IADD`/`LOP3` ~120 ops/clk/SM vs half-rate `SHF`/`LEA.HI`/`IADD3` ~62–64 ops/clk/SM).

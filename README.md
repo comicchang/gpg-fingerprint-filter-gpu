@@ -39,7 +39,7 @@ Most vanity key generators either burn host CPU cycles serializing packets per c
 
 - **Zero intermediate VRAM traffic**: Candidate hashes never leave GPU registers; only matched timestamps are appended to a 260-byte atomic ring buffer per slot.
 - **Full-round algebraic & early-exit optimization**: 80-round GF(2) Chunk 0 linear message schedule with Rounds 0–5 constant folding, Round-75 (`h4`) early exit on SHA-1, Block 0 precomputation + Round-60 (`h7`) early exit on SHA-256, and exact trailing-guard subsumption pruning.
-- **Architecture-aware CUDA codegen**: Automatic 4-way ILP Chunk 0 + full 4-way ILP Chunk 1 with `h4`-only register retention on `sm_70+` (`regs=40, lmem=0`, 100% Ada SM occupancy) and automatic 2-way ILP (`regs=38, lmem=0`) + occupancy wave-aligned grids on pre-Volta `sm_50..sm_62`.
+- **Architecture-aware CUDA codegen**: Automatic 4-way ILP Chunk 0 + full 4-way ILP Chunk 1 with `h4`-only register retention on `sm_70+` (`regs=40, lmem=0`, 100% Ada SM occupancy) and automatic 2-way ILP with balanced add trees (`regs=39, lmem=0, occ=6`) + occupancy wave-aligned grids on pre-Volta `sm_50..sm_62`.
 - **Unified multi-protocol & multi-backend core**: One pure C++17 cryptographic core (`src/core/`, zero GPU SDK headers) drives CUDA, Apple Metal, Vulkan, and reference ARMv8-SHA2 CPU backends via hot-loadable plugins (`dlopen` / `LoadLibraryA`) or optional static linking (`-DGPG_STATIC_BACKENDS=ON`).
 - **Host-verified exclusive persistence**: Every GPU match is recomputed and validated on CPU before writing `0600` (`O_EXCL` / `CREATE_NEW`) secret-key files — zero network calls, zero telemetry.
 
@@ -69,7 +69,7 @@ The CPU backend is the executable specification: backend-specific code (`src/bac
 |---|---|---|
 | **Tesla T4 (`sm_75`) — Fused vs Legacy** | `ed25519`: `3.55 → 6.80–6.85 GH/s` (**1.92×**) · `cv25519`: `1.49 → 3.40–3.64 GH/s` (**2.44×**) | Eliminates ~40 GB intermediate VRAM (`260 B`/slot); `fast_25519` keygen **~300×** faster (`~120k–142k keys/s/core`) |
 | **NVIDIA L4 (`sm_89`, 72W TDP)** | `nistp384`: **`7.83 GH/s`** single / **`15.44 GH/s`** dual (**`+10.05%`** vs baseline) | Full 4-way ILP + `h4` cold recompute (`regs=40, lmem=0, occ=6`, 100% Ada SM occupancy) |
-| **Dual GTX 1080 Ti (`sm_61`, Pascal)** | `nistp384`: **`10.76 GH/s`** code-only (**`+10.1%`**) / **`11.46 GH/s`** tuned | Auto pre-Volta 2-way ILP + wave-aligned grid (`regs=38, lmem=0, occ=6, grid=336`); tuned with 100% fan & `+75 MHz` VF |
+| **Dual GTX 1080 Ti (`sm_61`, Pascal)** | `nistp384`: **`10.76 GH/s`** stock / **`11.49 GH/s`** heat-soaked @ 83–84°C *(single card **`6.65 GH/s`** @ 1835 MHz)* | Auto pre-Volta 2-way ILP + balanced `RND*_2` add tree (`regs=39, lmem=0, occ=6, grid=336`, `+1.76%` IPC); tuned with `mem -2000`, `gpc +100 MHz`, 100% fan |
 | **Apple M4 Pro (16C GPU / 12C CPU, AC)** | Metal: `ed25519` **`4.54 GH/s`**, `nistp384` **`2.23 GH/s`**, `ed25519-v6` **`1.49 GH/s`**, `ed448` **`836 MH/s`** | Metal dual-pipe `extr`+`mul64` + Carry-Forward `Maj`: **`+10.4%`** on `ed25519-v6` (`1.55 GH/s` kernel), **`+5.8%`** on `ed448` (`862 MH/s` kernel); 12C ARMv8-SHA2 CPU: `ed25519-v6` **`460.2 MH/s`** |
 
 ### Measured Multi-Algorithm Matrix (Tesla T4 CUDA vs Apple M4 Pro)
@@ -93,7 +93,7 @@ The CPU backend is the executable specification: backend-specific code (`src/bac
 |---|---|---:|---:|---:|---:|---:|
 | **Tesla T4** (`★`) | `sm_75` · 40 SM | **6.51–6.85 GH/s** ★ | **3.93 GH/s** ★ | 43 min | 4.4 d | 5.4 yr |
 | **GTX 1080 Ti (1×)** (`★`) | `sm_61` · 28 SM | ~9.4 GH/s | **5.38 GH/s** ★ | ~31 min | **3.2 d** | ~3.9 yr |
-| **2× GTX 1080 Ti** (`★`) | `sm_61` · 56 SM | ~18.8 GH/s | **10.76 GH/s** ★ *(11.46 tuned)* | ~16 min | **1.6 d** *(1.5 d tuned)* | ~1.9 yr |
+| **2× GTX 1080 Ti** (`★`) | `sm_61` · 56 SM | ~18.8 GH/s | **10.76 GH/s** ★ *(11.49 tuned)* | ~16 min | **1.6 d** *(1.5 d tuned)* | ~1.9 yr |
 | **NVIDIA L4 (1×)** (`★`) | `sm_89` · 58 SM | ~13.7 GH/s | **7.83 GH/s** ★ | ~21 min | **2.2 d** | ~2.7 yr |
 | **2× NVIDIA L4** (`★`) | `sm_89` · 116 SM | ~27.0 GH/s | **15.44 GH/s** ★ | ~11 min | **1.1 d** | ~1.4 yr |
 | RTX 3060 *(Est.)* | `sm_86` · 28 SM | ~5.9 GH/s | ~3.4 GH/s | ~49 min | ~5.1 d | ~6.1 yr |

@@ -3768,7 +3768,9 @@ __device__ __forceinline__ u32 lop3_maj(u32 b, u32 c, u32 d) {
 )CUDA";
 #else
         ss << R"CUDA(
-// Inline PTX LOP3.B32: 1-cycle arbitrary 3-input bitwise logic on Volta/Turing/Ampere/Ada/Blackwell
+// Inline PTX LOP3.B32: 1-cycle arbitrary 3-input bitwise logic on Pascal/Volta/Turing/Ampere/Ada/Blackwell.
+// Keeping this as inline PTX also prevents ptxas on Pascal (sm_61) from folding `e + wk + f` into
+// half-rate `IADD3` (64 ops/clk/SM vs full-rate 128 ops/clk/SM `IADD`, measured -6.5% on GTX 1080 Ti).
 __device__ __forceinline__ u32 lop3_ch(u32 b, u32 c, u32 d) {
     u32 r;
     asm("lop3.b32 %0, %1, %2, %3, 0xca;" : "=r"(r) : "r"(b), "r"(c), "r"(d));
