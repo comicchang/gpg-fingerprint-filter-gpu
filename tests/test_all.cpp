@@ -881,6 +881,8 @@ void test_generated_metal_kernel_on_cpu() {
                   tc.name + " does not leave the CUDA unroll pragma in MSL");
             check(has_substr(msl, "const u64 loop_end = (total64 + 63UL) & ~63UL;"),
                   tc.name + " rounds loop_end to 64 (2-way ILP x 32 SIMD lanes)");
+            check(has_substr(msl, "for (u32 _it = 0u, pairA = tid * 2u; _it < n_iters;"),
+                  tc.name + " uses overflow-safe 32-bit loop counter on Metal");
             check(has_substr(msl, "static inline u32 rotl32(u32 x, u32 n) {\n    return rotate(x, n);"),
                   tc.name + " maps rotl32 to MSL rotate()");
             if (pat.can_early_exit_r75) {
@@ -902,6 +904,17 @@ void test_generated_metal_kernel_on_cpu() {
                   tc.name + " maps rotr32 to MSL rotate()");
             check(has_substr(msl, "static inline bool check_h7(u32 h7)"),
                   tc.name + " emits check_h7 guard for SHA-256");
+            check(has_substr(msl, "const u32 _maj = (b) ^ (_ab & _bc);"),
+                  tc.name + " emits Carry-Forward Maj on Metal SHA-256");
+            check(has_substr(msl, "for (u32 _it = 0u, off = gid; _it < n_iters;"),
+                  tc.name + " uses overflow-safe 32-bit loop counter on Metal SHA-256");
+            if (chunks <= 2) {
+                check(has_substr(msl, "rotl_mul(x, m30)") && has_substr(msl, "shr_mul(x, m29)"),
+                      tc.name + " emits Apple GPU dual-pipe mul64+extr SHA-256 for n_chunk <= 2");
+            } else {
+                check(!has_substr(msl, "rotl_mul("),
+                      tc.name + " keeps compact rotr32 SHA-256 for multi-block Metal kernels");
+            }
             if (pat.can_early_exit_r60) {
 #if GPG_EARLY_EXIT_MODE == 3
                 check(has_substr(msl, "if (!pass_r60) continue;"),
@@ -959,7 +972,8 @@ int main() {
 
     MatchBuffer out{};
     const DispatchParams params{)CPP"
-                 << base_time << R"CPP(u, )CPP" << tc.n_offsets << R"CPP(u};
+                 << base_time << R"CPP(u, )CPP" << tc.n_offsets
+                 << R"CPP(u, (1u << 30), (1u << 26), (1u << 29)};
     // Simulate dispatchThreadgroups(4) x threadsPerThreadgroup(32) = 128 threads, stride 128.
     for (unsigned int tid = 0; tid < 128u; tid++) {
         )CPP" << (sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused") << R"CPP((job, params, &out, tid, 128u);

@@ -43,3 +43,9 @@
   12 OpenSSH; updated `GPG_CUDA_GRID_MULT` help default to `auto (2x occ)`; eliminated `-Wshadow` warnings in
   `tests/test_all.cpp`), and refreshed architecture/DSL/SSH docs and Apple M4 Pro benchmarks (`4.54 GH/s` Metal
   `ed25519`, `2.22 GH/s` `nistp384`, `4.47 GH/s` Vulkan `ed25519`, `460.2 MH/s` ARMv8-SHA2 CPU `ed25519-v6`).
+- Optimized Apple Silicon Metal backend (`Apple9` M4 Pro): added dual-pipe `extr` + `mul64` SHA-256 rotate/shift
+  scheduling (2:1 hardware balance via runtime-uniform `DispatchParams` multipliers for `n_chunk <= 2`),
+  Carry-Forward `Maj` (`b ^ ((a^b) & (b^c))`, -64 ops/block), balanced SHA-1 add trees, overflow-safe pure 32-bit
+  `n_iters` hot loops, `kMetalTargetBlocks = 16384`, shared `MTLCommandQueue`, `commandBufferWithUnretainedReferences`,
+  and 4-byte match-count reset (`ed25519-v6`: `1.35 → 1.49 GH/s` CLI / `1.55 GH/s` GPU `+12.4%`; `ed448`:
+  `790 → 836 MH/s` CLI / `862 MH/s` GPU `+8.6%`; `ed25519` GPU kernel `4.70 GH/s`).

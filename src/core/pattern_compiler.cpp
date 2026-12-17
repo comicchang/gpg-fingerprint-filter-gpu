@@ -1893,20 +1893,20 @@ static std::string sha1_round_macros(const char *do_tail) {
          "#define RND2_1(a,b,c,d,e,wk) do { u32 _t = rotl32(a, 5) + lop3_maj(b, c, d) + e + (wk); "
          "e = d; d = c; c = rotl32(b, 30); b = a; a = _t; } " << do_tail << "\n\n"
          "#define RND0_2(wkA, wkB) do { \\\n"
-         "    u32 _tA = rotl32(aA, 5) + lop3_ch(bA, cA, dA) + eA + (wkA); \\\n"
-         "    u32 _tB = rotl32(aB, 5) + lop3_ch(bB, cB, dB) + eB + (wkB); \\\n"
+         "    u32 _tA = (rotl32(aA, 5) + eA) + (lop3_ch(bA, cA, dA) + (wkA)); \\\n"
+         "    u32 _tB = (rotl32(aB, 5) + eB) + (lop3_ch(bB, cB, dB) + (wkB)); \\\n"
          "    eA = dA; dA = cA; cA = rotl32(bA, 30); bA = aA; aA = _tA; \\\n"
          "    eB = dB; dB = cB; cB = rotl32(bB, 30); bB = aB; aB = _tB; \\\n"
          "} " << do_tail << "\n\n"
          "#define RND1_2(wkA, wkB) do { \\\n"
-         "    u32 _tA = rotl32(aA, 5) + lop3_xor3(bA, cA, dA) + eA + (wkA); \\\n"
-         "    u32 _tB = rotl32(aB, 5) + lop3_xor3(bB, cB, dB) + eB + (wkB); \\\n"
+         "    u32 _tA = (rotl32(aA, 5) + eA) + (lop3_xor3(bA, cA, dA) + (wkA)); \\\n"
+         "    u32 _tB = (rotl32(aB, 5) + eB) + (lop3_xor3(bB, cB, dB) + (wkB)); \\\n"
          "    eA = dA; dA = cA; cA = rotl32(bA, 30); bA = aA; aA = _tA; \\\n"
          "    eB = dB; dB = cB; cB = rotl32(bB, 30); bB = aB; aB = _tB; \\\n"
          "} " << do_tail << "\n\n"
          "#define RND2_2(wkA, wkB) do { \\\n"
-         "    u32 _tA = rotl32(aA, 5) + lop3_maj(bA, cA, dA) + eA + (wkA); \\\n"
-         "    u32 _tB = rotl32(aB, 5) + lop3_maj(bB, cB, dB) + eB + (wkB); \\\n"
+         "    u32 _tA = (rotl32(aA, 5) + eA) + (lop3_maj(bA, cA, dA) + (wkA)); \\\n"
+         "    u32 _tB = (rotl32(aB, 5) + eB) + (lop3_maj(bB, cB, dB) + (wkB)); \\\n"
          "    eA = dA; dA = cA; cA = rotl32(bA, 30); bA = aA; aA = _tA; \\\n"
          "    eB = dB; dB = cB; cB = rotl32(bB, 30); bB = aB; aB = _tB; \\\n"
          "} " << do_tail << "\n\n"
@@ -2495,6 +2495,7 @@ static std::string generate_sha256_fused_kernel(const KernelDialect &d,
                                                 const CompiledPattern &compiled,
                                                 uint32_t n_chunk) {
     const bool metal = d.metal;
+    const bool metal_dual_pipe = metal && (n_chunk <= 2);
     const bool vulkan = d.vulkan;
     const bool slang = d.slang;
     const bool flat = vulkan || slang;
@@ -2582,6 +2583,9 @@ struct KernelJobArgs {
 struct DispatchParams {
     u32 base_time;
     u32 total_offsets;
+    u32 m30; // 1u << 30: rotr32(x, 2) via 32x32->64 mul pipe (dual-issues with extr on Apple GPU)
+    u32 m26; // 1u << 26: rotr32(x, 6) via 32x32->64 mul pipe
+    u32 m29; // 1u << 29: (x >> 3) via mulhi pipe
 };
 
 static inline u32 sha256_ch(u32 x, u32 y, u32 z) {
@@ -2591,7 +2595,43 @@ static inline u32 sha256_ch(u32 x, u32 y, u32 z) {
 static inline u32 sha256_maj(u32 x, u32 y, u32 z) {
     return (x & y) | (z & (x | y));
 }
+)MSL";
+        if (metal_dual_pipe) {
+            ss << R"MSL(
+// Runtime-uniform power-of-2 multipliers route 1/3 of SHA-256 rotates/shifts onto Apple Silicon's
+// independent integer multiply pipe (~402 G-ops/s) while extr runs at ~804 G-ops/s (2:1 balance).
+// Scoped to n_chunk <= 2 (v6/v5) so multi-block kernels (ssh-rsa/PQC) stay within L1 I-cache.
+static inline u32 rotl_mul(u32 x, u32 m) {
+    u64 p = (u64)x * (u64)m;
+    return (u32)p | (u32)(p >> 32u);
+}
 
+static inline u32 shr_mul(u32 x, u32 m) {
+    return (u32)(((u64)x * (u64)m) >> 32u);
+}
+
+static inline u32 sha256_big_sigma0_m(u32 x, u32 m30) {
+    return rotl_mul(x, m30) ^ rotr32(x, 13) ^ rotr32(x, 22);
+}
+
+static inline u32 sha256_big_sigma1_m(u32 x, u32 m26) {
+    return rotl_mul(x, m26) ^ rotr32(x, 11) ^ rotr32(x, 25);
+}
+
+static inline u32 sha256_small_sigma0_m(u32 x, u32 m29) {
+    return rotr32(x, 7) ^ rotr32(x, 18) ^ shr_mul(x, m29);
+}
+
+static inline u32 sha256_small_sigma1(u32 x) {
+    return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
+}
+
+#define sha256_big_sigma0(x) sha256_big_sigma0_m((x), _m30)
+#define sha256_big_sigma1(x) sha256_big_sigma1_m((x), _m26)
+#define sha256_small_sigma0(x) sha256_small_sigma0_m((x), _m29)
+)MSL";
+        } else {
+            ss << R"MSL(
 static inline u32 sha256_big_sigma0(u32 x) {
     return rotr32(x, 2) ^ rotr32(x, 13) ^ rotr32(x, 22);
 }
@@ -2608,6 +2648,7 @@ static inline u32 sha256_small_sigma1(u32 x) {
     return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
 }
 )MSL";
+        }
     } else if (vulkan) {
         ss << "#version 450\n";
         if (use_r60_ballot)
@@ -2918,12 +2959,26 @@ __device__ __forceinline__ u32 sha256_small_sigma1(u32 x) {
     ss << (vulkan ? "\n);\n" : "\n};\n");
 
     const char *do_tail = flat ? "while (false)" : "while (0)";
-    ss << "\n#define SHA256_STEP(a, b, c, d, e, f, g, h, wk) do { \\\n"
-       << "    const u32 _t1 = (h) + sha256_big_sigma1(e) + sha256_ch((e), (f), (g)) + (wk); \\\n"
-       << "    const u32 _t2 = sha256_big_sigma0(a) + sha256_maj((a), (b), (c)); \\\n"
-       << "    (h) = (g); (g) = (f); (f) = (e); (e) = (d) + _t1; \\\n"
-       << "    (d) = (c); (c) = (b); (b) = (a); (a) = _t1 + _t2; \\\n"
-       << "} " << do_tail << "\n";
+    if (metal) {
+        // Carry-Forward Maj: Maj(a,b,c) == b ^ ((a^b) & (b^c)), reusing a^b from the prior round
+        // as b^c (saves 64 bitwise ops/block) paired with a balanced add tree for Apple AGX.
+        ss << "\n#define SHA256_STEP(a, b, c, d, e, f, g, h, wk) do { \\\n"
+           << "    const u32 _t1 = ((h) + (wk)) + (sha256_big_sigma1(e) + sha256_ch((e), (f), (g))); \\\n"
+           << "    const u32 _ab = (a) ^ (b); \\\n"
+           << "    const u32 _maj = (b) ^ (_ab & _bc); \\\n"
+           << "    _bc = _ab; \\\n"
+           << "    const u32 _t2 = sha256_big_sigma0(a) + _maj; \\\n"
+           << "    (h) = (g); (g) = (f); (f) = (e); (e) = (d) + _t1; \\\n"
+           << "    (d) = (c); (c) = (b); (b) = (a); (a) = _t1 + _t2; \\\n"
+           << "} while (0)\n";
+    } else {
+        ss << "\n#define SHA256_STEP(a, b, c, d, e, f, g, h, wk) do { \\\n"
+           << "    const u32 _t1 = (h) + sha256_big_sigma1(e) + sha256_ch((e), (f), (g)) + (wk); \\\n"
+           << "    const u32 _t2 = sha256_big_sigma0(a) + sha256_maj((a), (b), (c)); \\\n"
+           << "    (h) = (g); (g) = (f); (f) = (e); (e) = (d) + _t1; \\\n"
+           << "    (d) = (c); (c) = (b); (b) = (a); (a) = _t1 + _t2; \\\n"
+           << "} " << do_tail << "\n";
+    }
 
     // Generic 16-word rolling compressor is only needed for non-RSA PQC multi-block tails (n_chunk > 2).
     if (n_chunk > 2 && !ssh_rsa) {
@@ -2936,6 +2991,8 @@ __device__ __forceinline__ u32 sha256_small_sigma1(u32 x) {
         }
         ss << "    u32 a = st[0], b = st[1], c = st[2], d = st[3];\n"
            << "    u32 e = st[4], f = st[5], g = st[6], h = st[7];\n";
+        if (metal)
+            ss << "    u32 _bc = b ^ c;\n";
         if (flat) {
             for (int i = 0; i < 16; ++i)
                 ss << "    SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + w[" << i << "]);\n";
@@ -3046,14 +3103,23 @@ kernel void sha256_vanity_fused(constant const KernelJobArgs &job [[buffer(0)]],
                                 uint gstride [[threads_per_grid]]) {
     const u32 base_time = params.base_time;
     const u32 total_offsets = params.total_offsets;
-    const u64 tid = (u64)gid;
-    const u64 stride = (u64)gstride;
-    const u64 total64 = (u64)total_offsets;
-    const u64 loop_end = (total64 + 31UL) & ~31UL;
+)MSL";
+        if (metal_dual_pipe) {
+            ss << "    const u32 _m30 = params.m30;\n"
+               << "    const u32 _m26 = params.m26;\n"
+               << "    const u32 _m29 = params.m29;\n";
+        }
+        ss << R"MSL(    // Overflow-safe pure 32-bit loop counter (avoids emulated 64-bit counter ops on Apple AGX).
+    const u64 loop_end = ((u64)total_offsets + 31UL) & ~31UL;
+    const u32 n_iters = (loop_end > (u64)gid)
+                            ? (u32)(((loop_end - 1UL - (u64)gid) / (u64)gstride) + 1UL)
+                            : 0u;
+    const u32 valid_iters = (total_offsets > gid)
+                                ? ((total_offsets - 1u - gid) / gstride + 1u)
+                                : 0u;
 
-    for (u64 off64 = tid; off64 < loop_end; off64 += stride) {
-        const bool has_lane = (off64 < total64);
-        const u32 off = (u32)off64;
+    for (u32 _it = 0u, off = gid; _it < n_iters; ++_it, off += gstride) {
+        const bool has_lane = (_it < valid_iters);
         const u32 ts = )MSL"
            << cand_expr << ";\n";
     } else if (vulkan) {
@@ -3112,8 +3178,10 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
         ss << "        u32 a = " << b0f("a1") << ", b = " << b0f("e1") << ", c = " << b0f("r1_t1_base")
            << ", d = " << b0f("r1_t2") << ";\n"
            << "        u32 e = " << b0f("r2_t1_base") << ", f = " << b0f("w1_base")
-           << ", g = " << b0f("w2_base") << ", h = " << b0f("w15") << ";\n"
-           << "        const u32 w3 = " << w3_base << " | (ts >> 24u);\n"
+           << ", g = " << b0f("w2_base") << ", h = " << b0f("w15") << ";\n";
+        if (metal)
+            ss << "        u32 _bc = b ^ c;\n";
+        ss << "        const u32 w3 = " << w3_base << " | (ts >> 24u);\n"
            << "        const u32 w4 = " << w4_base << " | (ts << 8u);\n"
            << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[3] + w3);\n"
            << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[4] + w4);\n";
@@ -3165,6 +3233,8 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
            << ", SHA256_IV0);\n"
            << "        u32 a = t1_2 + t2_2, b = a2, c = " << b0f("a1") << ", d = SHA256_IV0;\n"
            << "        u32 e = SHA256_IV1 + t1_2, f = e2, g = " << b0f("e1") << ", h = SHA256_IV4;\n";
+        if (metal)
+            ss << "        u32 _bc = b ^ c;\n";
 
         if (flat) {
             for (int i = 0; i < 13; ++i)
@@ -3226,6 +3296,7 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
         emit_r60_gate("        ", "SHA256_IV7");
         ss << "        {\n"
            << "            const u32 t2_60 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+           << (metal ? "            _bc = a ^ b;\n" : "")
            << "            h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;\n"
            << "        }\n";
         for (int i = 61; i < 64; ++i) {
@@ -3251,7 +3322,8 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
         }
         ss << "        const u32 st0 = SHA256_IV0 + a, st1 = SHA256_IV1 + b, st2 = SHA256_IV2 + c, st3 = SHA256_IV3 + d;\n"
            << "        const u32 st4 = SHA256_IV4 + e, st5 = SHA256_IV5 + f, st6 = SHA256_IV6 + g, st7 = SHA256_IV7 + h;\n"
-           << "        a = st0; b = st1; c = st2; d = st3; e = st4; f = st5; g = st6; h = st7;\n";
+           << "        a = st0; b = st1; c = st2; d = st3; e = st4; f = st5; g = st6; h = st7;\n"
+           << (metal ? "        _bc = b ^ c;\n" : "");
         if (flat) {
             for (int i = 0; i < 60; ++i)
                 ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, job.b1_wk[" << i << "]);\n";
@@ -3266,6 +3338,7 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
         emit_r60_gate("        ", "st7");
         ss << "        {\n"
            << "            const u32 t2_60 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+           << (metal ? "            _bc = a ^ b;\n" : "")
            << "            h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;\n"
            << "        }\n";
         for (int i = 61; i < 64; ++i) {
@@ -3294,7 +3367,8 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
             ss << "        u32 st[8] = {SHA256_IV0 + a, SHA256_IV1 + b, SHA256_IV2 + c, SHA256_IV3 + d,\n"
                << "                     SHA256_IV4 + e, SHA256_IV5 + f, SHA256_IV6 + g, SHA256_IV7 + h};\n";
         }
-        ss << "        a = st[0]; b = st[1]; c = st[2]; d = st[3]; e = st[4]; f = st[5]; g = st[6]; h = st[7];\n";
+        ss << "        a = st[0]; b = st[1]; c = st[2]; d = st[3]; e = st[4]; f = st[5]; g = st[6]; h = st[7];\n"
+           << (metal ? "        _bc = b ^ c;\n" : "");
         if (flat) {
             for (int i = 0; i < 64; ++i)
                 ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, job.b1_wk[" << i << "]);\n";
@@ -3310,7 +3384,8 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
         if (ssh_rsa) {
             ss << "        for (u32 blk = 2u; blk + 1u < " << d.job("n_blocks") << "; ++blk) {\n"
                << "            a = st[0]; b = st[1]; c = st[2]; d = st[3];\n"
-               << "            e = st[4]; f = st[5]; g = st[6]; h = st[7];\n";
+               << "            e = st[4]; f = st[5]; g = st[6]; h = st[7];\n"
+               << (metal ? "            _bc = b ^ c;\n" : "");
             if (flat) {
                 for (int r = 0; r < 64; ++r)
                     ss << "            SHA256_STEP(a, b, c, d, e, f, g, h, "
@@ -3326,7 +3401,8 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
                << "            st[4] += e; st[5] += f; st[6] += g; st[7] += h;\n"
                << "        }\n"
                << "        const u32 last_blk = " << d.job("n_blocks") << " - 1u;\n"
-               << "        a = st[0]; b = st[1]; c = st[2]; d = st[3]; e = st[4]; f = st[5]; g = st[6]; h = st[7];\n";
+               << "        a = st[0]; b = st[1]; c = st[2]; d = st[3]; e = st[4]; f = st[5]; g = st[6]; h = st[7];\n"
+               << (metal ? "        _bc = b ^ c;\n" : "");
             if (flat) {
                 for (int r = 0; r < 60; ++r)
                     ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, "
@@ -3343,6 +3419,7 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
             emit_r60_gate("        ", "st[7]");
             ss << "        {\n"
                << "            const u32 t2_60 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+               << (metal ? "            _bc = a ^ b;\n" : "")
                << "            h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;\n"
                << "        }\n";
             for (int r = 61; r < 64; ++r) {
@@ -3366,7 +3443,8 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
                 else
                     ss << "        w[" << i << "] = " << d.job("w[last_blk][" + std::to_string(i) + "]") << ";\n";
             }
-            ss << "        a = st[0]; b = st[1]; c = st[2]; d = st[3]; e = st[4]; f = st[5]; g = st[6]; h = st[7];\n";
+            ss << "        a = st[0]; b = st[1]; c = st[2]; d = st[3]; e = st[4]; f = st[5]; g = st[6]; h = st[7];\n"
+               << (metal ? "        _bc = b ^ c;\n" : "");
             for (int i = 0; i < 16; ++i)
                 ss << "        SHA256_STEP(a, b, c, d, e, f, g, h, SHA256_K[" << i << "] + w[" << i << "]);\n";
             if (flat) {
@@ -3391,6 +3469,7 @@ void sha256_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offse
             emit_r60_gate("        ", "st[7]");
             ss << "        {\n"
                << "            const u32 t2_60 = sha256_big_sigma0(a) + sha256_maj(a, b, c);\n"
+               << (metal ? "            _bc = a ^ b;\n" : "")
                << "            h = g; g = f; f = e; e = d + t1_60; d = c; c = b; b = a; a = t1_60 + t2_60;\n"
                << "        }\n";
             for (int i = 61; i < 64; ++i) {
@@ -3755,8 +3834,9 @@ struct KernelJobArgs {
         ss << "};\n\n";
     }
     if (metal) {
-        // Host-side DispatchParams: base_time + window size (buffer 1).
-        ss << "struct DispatchParams {\n    u32 base_time;\n    u32 total_offsets;\n};\n\n";
+        // Host-side DispatchParams: base_time + window size + Apple GPU mul-pipe constants (buffer 1).
+        ss << "struct DispatchParams {\n    u32 base_time;\n    u32 total_offsets;\n"
+              "    u32 m30;\n    u32 m26;\n    u32 m29;\n};\n\n";
     } else if (slang) {
         ss << R"SLANG(struct DispatchParams {
     u32 base_time;
@@ -4374,6 +4454,28 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
         const u32 offB = hasB ? (pairB - align_skip) : 0u;
         const u32 tA = (pairA < pair_total) ? (base_odd - pairA) : base_odd;
 )GLSL";
+    } else if (metal) {
+        // Overflow-safe pure 32-bit loop counter on Apple AGX (eliminates emulated 64-bit counter ops
+        // and live u64 registers inside the hot loop while staying exact up to total_offsets=UINT32_MAX).
+        ss << "\n    const u32 align_skip = ((base_time & 1u) == 0u) ? 1u : 0u;\n"
+           << "    const u32 base_odd   = base_time | 1u;\n"
+           << "    const u64 total64    = (u64)total_offsets + (u64)align_skip;\n"
+           << "    const u64 loop_end = (total64 + 63UL) & ~63UL;\n"
+           << "    const u64 step64     = (u64)stride * 2UL;\n"
+           << "    const u64 start64    = (u64)tid * 2UL;\n"
+           << "    const u32 n_iters    = (loop_end > start64)\n"
+           << "                               ? (u32)(((loop_end - 1UL - start64) / step64) + 1UL) : 0u;\n"
+           << "    const u32 valid_a    = (total64 > start64)\n"
+           << "                               ? (u32)(((total64 - 1UL - start64) / step64) + 1UL) : 0u;\n"
+           << "    const u32 valid_b    = (total64 > start64 + 1UL)\n"
+           << "                               ? (u32)(((total64 - 2UL - start64) / step64) + 1UL) : 0u;\n"
+           << "    const u32 step       = stride * 2u;\n"
+           << "    for (u32 _it = 0u, pairA = tid * 2u; _it < n_iters; ++_it, pairA += step) {\n"
+           << "        const bool hasA = (_it < valid_a) && (pairA >= align_skip || _it > 0u);\n"
+           << "        const bool hasB = (_it < valid_b);\n"
+           << "        const u32 offA = hasA ? (pairA - align_skip) : 0u;\n"
+           << "        const u32 offB = hasB ? (pairA + 1u - align_skip) : 0u;\n"
+           << "        const u32 tA = (_it < valid_a) ? (base_odd - pairA) : base_odd;\n";
     } else {
         const std::string align = "63";
         ss << "\n    // Align each 2-way ILP pair to an (odd, even) timestamp pair (tA, tB = tA ^ 1u)\n"

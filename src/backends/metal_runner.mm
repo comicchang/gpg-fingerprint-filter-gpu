@@ -29,9 +29,12 @@ namespace {
 struct DispatchParams {
     u32 base_time;
     u32 total_offsets;
+    u32 m30; // 1u << 30: rotr32(x, 2) via Apple GPU mul pipe
+    u32 m26; // 1u << 26: rotr32(x, 6) via Apple GPU mul pipe
+    u32 m29; // 1u << 29: (x >> 3) via Apple GPU mulhi pipe
 };
 
-static_assert(sizeof(DispatchParams) == 8, "DispatchParams must stay 8 bytes (MSL layout)");
+static_assert(sizeof(DispatchParams) == 20, "DispatchParams must stay 20 bytes (MSL layout)");
 static_assert(offsetof(Sha1KeyPrecomp, c0) == sizeof(u32),
               "the MSL KernelJobArgs starts at the c0 member");
 static_assert(offsetof(Sha1KeyPrecomp, extra) - offsetof(Sha1KeyPrecomp, c0) ==
@@ -95,7 +98,6 @@ private:
     struct PipelineSlot {
         id<MTLBuffer> job_buf = nil;
         id<MTLBuffer> out_buf = nil;
-        id<MTLCommandQueue> queue = nil;
         id<MTLCommandBuffer> cmd_buf = nil;
         std::optional<GPGKey> key;
         u32 base_time = 0;
@@ -104,6 +106,7 @@ private:
     };
 
     id<MTLDevice> device_ = nil;
+    id<MTLCommandQueue> queue_ = nil;
     GpuDeviceInfo info_;
     u32 time_offset_;
     u32 thread_per_block_;
@@ -115,9 +118,9 @@ private:
     void reset_slot(PipelineSlot &s) noexcept;
 };
 
-// Apple GPUs have no CUDA-style SM count; this target keeps enough threadgroups in flight to
-// saturate the GPU while bounding dispatch overhead. Small windows are clamped by max_needed.
-constexpr uint64_t kMetalTargetBlocks = 4096ULL;
+// Apple GPUs have no CUDA-style SM count; 16384 threadgroups keeps Apple9 Dynamic Caching and
+// multi-core work-stealing saturated across 16–40 GPU cores while bounding dispatch overhead.
+constexpr uint64_t kMetalTargetBlocks = 16384ULL;
 
 MetalDeviceRunner::MetalDeviceRunner(int device_ordinal, u32 time_offset, u32 thread_per_block,
                                      const CompiledPattern &pattern)
@@ -163,6 +166,10 @@ MetalDeviceRunner::MetalDeviceRunner(int device_ordinal, u32 time_offset, u32 th
         grid_blocks_ = static_cast<u32>(
             std::max<uint64_t>(1ULL, std::min(max_needed_blocks, kMetalTargetBlocks)));
 
+        queue_ = [device_ newCommandQueue];
+        if (!queue_)
+            throw std::runtime_error("failed to create Metal command queue");
+
         const size_t job_size = std::max(sizeof(Sha1KeyPrecomp), sizeof(Sha256SearchJob));
         for (int i = 0; i < NUM_SLOTS; i++) {
             PipelineSlot &s = slots_[i];
@@ -170,8 +177,7 @@ MetalDeviceRunner::MetalDeviceRunner(int device_ordinal, u32 time_offset, u32 th
                                              options:MTLResourceStorageModeShared];
             s.out_buf = [device_ newBufferWithLength:sizeof(GpuMatchBuffer)
                                              options:MTLResourceStorageModeShared];
-            s.queue = [device_ newCommandQueue];
-            if (!s.job_buf || !s.out_buf || !s.queue)
+            if (!s.job_buf || !s.out_buf)
                 throw std::runtime_error("failed to allocate Metal pipeline slot resources");
             std::memset([s.job_buf contents], 0, job_size);
             std::memset([s.out_buf contents], 0, sizeof(GpuMatchBuffer));
@@ -187,6 +193,7 @@ MetalDeviceRunner::~MetalDeviceRunner() noexcept {
             reset_slot(slots_[i]);
         }
         kernel_cache_.clear();
+        queue_ = nil;
         device_ = nil;
     }
 }
@@ -247,12 +254,12 @@ void MetalDeviceRunner::submit_async(int slot, GPGKey &&key, u32 base_time) {
     ensure_kernel_compiled(chunks);
     id<MTLComputePipelineState> pso = kernel_cache_.at(chunks);
 
-    // Zero the match ring buffer count before the dispatch.
-    std::memset([s.out_buf contents], 0, sizeof(GpuMatchBuffer));
+    // Zero only the match count word before dispatch (offsets[0..count-1] are written on match).
+    std::memset([s.out_buf contents], 0, sizeof(u32));
 
     @autoreleasepool {
-        const DispatchParams params{base_time, job.total_offsets};
-        id<MTLCommandBuffer> cmd = [s.queue commandBuffer];
+        const DispatchParams params{base_time, job.total_offsets, 1u << 30, 1u << 26, 1u << 29};
+        id<MTLCommandBuffer> cmd = [queue_ commandBufferWithUnretainedReferences];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         [enc setComputePipelineState:pso];
         [enc setBuffer:s.job_buf offset:0 atIndex:0];
@@ -313,11 +320,11 @@ void MetalDeviceRunner::submit_async_job(int slot, const PreparedSearchJob &job)
     ensure_kernel_compiled(chunks);
     id<MTLComputePipelineState> pso = kernel_cache_.at(chunks);
 
-    std::memset([s.out_buf contents], 0, sizeof(GpuMatchBuffer));
+    std::memset([s.out_buf contents], 0, sizeof(u32));
 
     @autoreleasepool {
-        const DispatchParams params{job.base_time, job.total_offsets};
-        id<MTLCommandBuffer> cmd = [s.queue commandBuffer];
+        const DispatchParams params{job.base_time, job.total_offsets, 1u << 30, 1u << 26, 1u << 29};
+        id<MTLCommandBuffer> cmd = [queue_ commandBufferWithUnretainedReferences];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         [enc setComputePipelineState:pso];
         [enc setBuffer:s.job_buf offset:0 atIndex:0];

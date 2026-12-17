@@ -70,20 +70,20 @@ The CPU backend is the executable specification: backend-specific code (`src/bac
 | **Tesla T4 (`sm_75`) — Fused vs Legacy** | `ed25519`: `3.55 → 6.80–6.85 GH/s` (**1.92×**) · `cv25519`: `1.49 → 3.40–3.64 GH/s` (**2.44×**) | Eliminates ~40 GB intermediate VRAM (`260 B`/slot); `fast_25519` keygen **~300×** faster (`~120k–142k keys/s/core`) |
 | **NVIDIA L4 (`sm_89`, 72W TDP)** | `nistp384`: **`7.83 GH/s`** single / **`15.44 GH/s`** dual (**`+10.05%`** vs baseline) | Full 4-way ILP + `h4` cold recompute (`regs=40, lmem=0, occ=6`, 100% Ada SM occupancy) |
 | **Dual GTX 1080 Ti (`sm_61`, Pascal)** | `nistp384`: **`10.76 GH/s`** code-only (**`+10.1%`**) / **`11.46 GH/s`** tuned | Auto pre-Volta 2-way ILP + wave-aligned grid (`regs=38, lmem=0, occ=6, grid=336`); tuned with 100% fan & `+75 MHz` VF |
-| **Apple M4 Pro (16C GPU / 12C CPU, AC)** | Metal: `ed25519` **`4.54 GH/s`**, `cv25519` **`2.32 GH/s`**, `nistp384` **`2.22 GH/s`** · Vulkan: **`4.47 / 1.58 GH/s`** | +26.5% on Metal `ed25519` vs pre-GF(2) `3.59 GH/s`; 12-core ARMv8-SHA2 CPU: `ed25519-v6` **`460.2 MH/s`**, `ed448` **`218.4 MH/s`** |
+| **Apple M4 Pro (16C GPU / 12C CPU, AC)** | Metal: `ed25519` **`4.54 GH/s`**, `nistp384` **`2.23 GH/s`**, `ed25519-v6` **`1.49 GH/s`**, `ed448` **`836 MH/s`** | Metal dual-pipe `extr`+`mul64` + Carry-Forward `Maj`: **`+10.4%`** on `ed25519-v6` (`1.55 GH/s` kernel), **`+5.8%`** on `ed448` (`862 MH/s` kernel); 12C ARMv8-SHA2 CPU: `ed25519-v6` **`460.2 MH/s`** |
 
 ### Measured Multi-Algorithm Matrix (Tesla T4 CUDA vs Apple M4 Pro)
 
 | Algorithm (`-a`) | Format & Blocks / ts | CPU Keygen (1T M4 Pro) | Tesla T4 CUDA (`★`) | M4 Pro Metal (`★`) | M4 Pro Vulkan (`★`) | M4 Pro 12T CPU (`★`) |
 |---|---|---:|---:|---:|---:|---:|
-| `ed25519` | v4 · 1×SHA-1 | `8.4 µs` | **6.51–6.85 GH/s** | **4.54 GH/s** | **4.47 GH/s** | 92–101 MH/s |
+| `ed25519` | v4 · 1×SHA-1 | `8.4 µs` | **6.51–6.85 GH/s** | **4.54 GH/s** *(4.70 kernel)* | **4.47 GH/s** | 92–101 MH/s |
 | `cv25519` (`x25519`) | v4 · 2×SHA-1 | `7.0 µs` | **3.40–3.64 GH/s** | **2.32 GH/s** | — | 62.6 MH/s |
-| `nistp256` / `nistp384` (`+ecdh`) | v4 · 2×SHA-1 | `5.3 / 9.8 ms` | **3.37–3.93 GH/s** | **2.22 GH/s** | **1.58 GH/s** | 46.0 MH/s |
+| `nistp256` / `nistp384` (`+ecdh`) | v4 · 2×SHA-1 | `5.3 / 9.8 ms` | **3.37–3.93 GH/s** | **2.23 GH/s** *(2.32 kernel)* | **1.58 GH/s** | 46.0 MH/s |
 | `nistp521` / `brainpool512` (`+ecdh`) | v4 · 3×SHA-1 | `19.7 ms` | **2.30–2.68 GH/s** | **1.44 GH/s** | **0.85 GH/s** | 41.2 MH/s |
 | `rsa2048` / `rsa3072` / `rsa4096` | v4 · 5 / 7 / 9×SHA-1 | `40 / 306 / 384 ms` | **0.85 / 0.50 / 0.11 GH/s** | **0.84 / 0.56 / 0.32 GH/s** | — | 23.5 / — / 5.5 MH/s |
-| `ed448` / `cv448` | v5 · 2×SHA-256 | `3.8 / 5.2 ms` | **1.31–1.49 GH/s** | **790.3 MH/s** | **740.5 MH/s** | **218.4 MH/s** *(ARMv8-SHA2)* |
-| `ed25519-v6` / `x25519-v6` | v6 · 1×SHA-256 | `8.4 / 7.0 µs` | **2.30 GH/s** | **1.35 GH/s** | **1.33 GH/s** | **460.2 MH/s** *(ARMv8-SHA2)* |
-| `ssh-rsa` / `ssh-ed25519` / `ssh-cert` | OpenSSH SHA-256 | — | GPU (`ssh-rsa`) | **336.2 MH/s** (`ssh-rsa`) | — | **1.18 MH/s** (`ed25519`) · **~15.5 MH/s** (`cert`) |
+| `ed448` / `cv448` | v5 · 2×SHA-256 | `3.8 / 5.2 ms` | **1.31–1.49 GH/s** | **836.1 MH/s** *(862 kernel)* | **740.5 MH/s** | **218.4 MH/s** *(ARMv8-SHA2)* |
+| `ed25519-v6` / `x25519-v6` | v6 · 1×SHA-256 | `8.4 / 7.0 µs` | **2.30 GH/s** | **1.49 GH/s** *(1.55 kernel)* | **1.33 GH/s** | **460.2 MH/s** *(ARMv8-SHA2)* |
+| `ssh-rsa` / `ssh-ed25519` / `ssh-cert` | OpenSSH SHA-256 | — | GPU (`ssh-rsa`) | **337.0 MH/s** (`ssh-rsa`) | — | **1.18 MH/s** (`ed25519`) · **~15.5 MH/s** (`cert`) |
 
 ### Cross-Hardware Throughput & Expected Vanity ETA
 
