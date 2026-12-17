@@ -103,7 +103,11 @@ def check_sanitization() -> list[str]:
 
     for path in candidates:
         rel = path.relative_to(REPO_ROOT).as_posix()
-        if rel in SANITIZE_SKIP_FILES or path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
+        if (
+            rel in SANITIZE_SKIP_FILES
+            or "__pycache__" in path.parts
+            or path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pyc", ".pyo"}
+        ):
             continue
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")

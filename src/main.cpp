@@ -302,7 +302,7 @@ void print_help() {
     printf("  -m, --batch-mode [Y/N]        Continue after match (shorthand for -n 0) [default: N]\n");
     printf("  -d, --device <IDS|all>        Device id(s) of the selected backend, e.g. '0', '0,1', 'all' [default: 0]\n");
     printf("  -w, --thread-per-block <N>    Threads per block/threadgroup (multiple of 32, 32..1024) [default: 256]\n");
-    printf("      GPG_CUDA_GRID_MULT=<N>    CUDA blocks per SM, 1..64 [default: 16; environment only]\n");
+    printf("      GPG_CUDA_GRID_MULT=<N>    CUDA blocks per SM, 1..64 [default: auto (2x occ); environment only]\n");
     printf("      GPG_CUDA_MAXRREGCOUNT=<N> CUDA register cap, 16..255 [default: compiler; environment only]\n");
     printf("      --backend <auto|cuda|metal|vulkan|slang|cpu>\n");
     printf("                                Runtime backend; 'vulkan'/'vk' selects Vulkan compute,\n");
@@ -344,7 +344,27 @@ void print_help() {
 // alias table via GPGKey::algorithm_catalog(), so names and chunk counts cannot drift.
 static void print_algorithm_table() {
     const std::vector<GPGKey::AlgorithmInfo> catalog = GPGKey::algorithm_catalog();
-    printf("Supported algorithms (%zu total)\n", catalog.size());
+    static constexpr struct {
+        const char *name;
+        const char *blocks;
+        const char *notes;
+    } ssh_catalog[] = {
+        {"ssh-ed25519", "1", "OpenSSH Ed25519 keypair (seed search)"},
+        {"ssh-nistp256", "2", "OpenSSH ECDSA P-256 (Montgomery batch stepping)"},
+        {"ssh-nistp384", "3", "OpenSSH ECDSA P-384 (Montgomery batch stepping)"},
+        {"ssh-nistp521", "3", "OpenSSH ECDSA P-521 (Montgomery batch stepping)"},
+        {"ssh-rsa2048", "5", "OpenSSH RSA-2048 (exponent stepping · alias: ssh-rsa)"},
+        {"ssh-rsa3072", "7", "OpenSSH RSA-3072 (exponent stepping)"},
+        {"ssh-rsa4096", "9", "OpenSSH RSA-4096 (exponent stepping)"},
+        {"ssh-cert", "6-12", "OpenSSH Ed25519/FIDO2 cert (ECDSA P-256 or Ed25519 CA)"},
+        {"ssh-nistp256-cert", "6-12", "OpenSSH ECDSA P-256 cert (Montgomery + CA)"},
+        {"ssh-nistp384-cert", "6-12", "OpenSSH ECDSA P-384 cert (Montgomery + CA)"},
+        {"ssh-nistp521-cert", "6-12", "OpenSSH ECDSA P-521 cert (Montgomery + CA)"},
+        {"ssh-rsa-cert", "6-12", "OpenSSH RSA-2048 cert (multi-GPU exponent stepping)"},
+    };
+    const size_t ssh_count = sizeof(ssh_catalog) / sizeof(ssh_catalog[0]);
+    printf("Supported algorithms (%zu total: %zu OpenPGP + %zu OpenSSH)\n",
+           catalog.size() + ssh_count, catalog.size(), ssh_count);
     const struct {
         uint8_t version;
         const char *title;
@@ -370,18 +390,9 @@ static void print_algorithm_table() {
     }
     printf("\n[SSH] OpenSSH SHA256:<43-char Base64> fingerprint · 6-bit Base64 SWAR\n");
     printf("  %-20s %-6s %-7s %s\n", "ALGORITHM", "BLOCKS", "HASH", "NOTES");
-    printf("  %-20s %-6u %-7s %s\n", "ssh-ed25519", 1u, "SHA-256", "OpenSSH Ed25519 keypair (seed search)");
-    printf("  %-20s %-6u %-7s %s\n", "ssh-nistp256", 2u, "SHA-256", "OpenSSH ECDSA P-256 (Montgomery batch stepping)");
-    printf("  %-20s %-6u %-7s %s\n", "ssh-nistp384", 3u, "SHA-256", "OpenSSH ECDSA P-384 (Montgomery batch stepping)");
-    printf("  %-20s %-6u %-7s %s\n", "ssh-nistp521", 3u, "SHA-256", "OpenSSH ECDSA P-521 (Montgomery batch stepping)");
-    printf("  %-20s %-6u %-7s %s\n", "ssh-rsa2048", 5u, "SHA-256", "OpenSSH RSA-2048 (exponent stepping · alias: ssh-rsa)");
-    printf("  %-20s %-6u %-7s %s\n", "ssh-rsa3072", 7u, "SHA-256", "OpenSSH RSA-3072 (exponent stepping)");
-    printf("  %-20s %-6u %-7s %s\n", "ssh-rsa4096", 9u, "SHA-256", "OpenSSH RSA-4096 (exponent stepping)");
-    printf("  %-20s %-6s %-7s %s\n", "ssh-cert", "6-12", "SHA-256", "OpenSSH Ed25519/FIDO2 cert (ECDSA P-256 or Ed25519 CA)");
-    printf("  %-20s %-6s %-7s %s\n", "ssh-nistp256-cert", "6-12", "SHA-256", "OpenSSH ECDSA P-256 cert (Montgomery + CA)");
-    printf("  %-20s %-6s %-7s %s\n", "ssh-nistp384-cert", "6-12", "SHA-256", "OpenSSH ECDSA P-384 cert (Montgomery + CA)");
-    printf("  %-20s %-6s %-7s %s\n", "ssh-nistp521-cert", "6-12", "SHA-256", "OpenSSH ECDSA P-521 cert (Montgomery + CA)");
-    printf("  %-20s %-6s %-7s %s\n", "ssh-rsa-cert", "6-12", "SHA-256", "OpenSSH RSA-2048 cert (multi-GPU exponent stepping)");
+    for (const auto &s : ssh_catalog) {
+        printf("  %-20s %-6s %-7s %s\n", s.name, s.blocks, "SHA-256", s.notes);
+    }
 }
 
 // --device-info: every compiled backend by default, or just the requested one.

@@ -1935,17 +1935,17 @@ int main() {
                       has_substr(vk_r60, "warp_all(!pass_r60)"),
                   "SHA-256 Vulkan subgroup emits Round-60 warp_all gate");
             if (have_glslang) {
-                const std::string tag = std::to_string(platform_compat::process_id()) +
-                                        "_sub256_" + std::to_string(b_cnt);
-                const std::string src_p = "/tmp/test_vk_" + tag + ".comp";
-                const std::string spv_p = "/tmp/test_vk_" + tag + ".spv";
+                const std::string spv_tag = std::to_string(platform_compat::process_id()) +
+                                            "_sub256_" + std::to_string(b_cnt);
+                const std::string src_p = "/tmp/test_vk_" + spv_tag + ".comp";
+                const std::string spv_p = "/tmp/test_vk_" + spv_tag + ".spv";
                 {
                     std::ofstream fout(src_p);
                     fout << vk_r60;
                 }
-                const std::string cmd = "glslangValidator -V --target-env vulkan1.1 -S comp " +
-                                        src_p + " -o " + spv_p + " >/dev/null 2>&1";
-                check(std::system(cmd.c_str()) == 0,
+                const std::string spv_cmd = "glslangValidator -V --target-env vulkan1.1 -S comp " +
+                                            src_p + " -o " + spv_p + " >/dev/null 2>&1";
+                check(std::system(spv_cmd.c_str()) == 0,
                       "SHA-256 Vulkan subgroup compiles to SPIR-V (blocks=" +
                           std::to_string(b_cnt) + ")");
                 if (have_spirv_dis)
