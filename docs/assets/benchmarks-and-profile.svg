@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540" role="img" aria-label="gpg-fingerprint-filter-gpu Measured GPU Throughput Profile">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="barCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="barGreen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="barPurple" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="540" rx="20" fill="url(#bg2)"/>
+  <rect x="1.5" y="1.5" width="1197" height="537" rx="19" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Title & Disclosure -->
+  <text x="44" y="48" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="24" font-weight="700">CUDA Kernel Optimization Profile — NIST P-384 (2-Chunk SHA-1)</text>
+  <text x="44" y="72" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="13">Measured on real NVIDIA L4 (Ada sm_89, 72W TDP) &amp; dual GTX 1080 Ti (Pascal sm_61) with pattern "x{14}|x{14}.|x{14}.." (zero private keys/telemetry).</text>
+
+  <!-- Top 4 KPI Cards -->
+  <g>
+    <rect x="44" y="92" width="264" height="82" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="62" y="122" fill="#38bdf8" font-family="ui-monospace, monospace" font-size="24" font-weight="700">0 Bytes</text>
+    <text x="62" y="145" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600">Intermediate VRAM Traffic</text>
+    <text x="62" y="163" fill="#64748b" font-family="ui-sans-serif, sans-serif" font-size="11.5">260B atomic match ring buffer/slot</text>
+
+    <rect x="326" y="92" width="264" height="82" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="344" y="122" fill="#34d399" font-family="ui-monospace, monospace" font-size="24" font-weight="700">40 / 38 regs</text>
+    <text x="344" y="145" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600">Zero Register Spill (lmem=0)</text>
+    <text x="344" y="163" fill="#64748b" font-family="ui-sans-serif, sans-serif" font-size="11.5">100% Ada SM occ · 6 blk/SM Pascal</text>
+
+    <rect x="608" y="92" width="264" height="82" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="626" y="122" fill="#a78bfa" font-family="ui-monospace, monospace" font-size="24" font-weight="700">+10.1%</text>
+    <text x="626" y="145" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600">Measured Net Speedup</text>
+    <text x="626" y="163" fill="#64748b" font-family="ui-sans-serif, sans-serif" font-size="11.5">Both Ada (sm_89) &amp; Pascal (sm_61)</text>
+
+    <rect x="890" y="92" width="266" height="82" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="908" y="122" fill="#fbbf24" font-family="ui-monospace, monospace" font-size="24" font-weight="700">11,301</text>
+    <text x="908" y="145" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600">Offline Test Assertions</text>
+    <text x="908" y="163" fill="#64748b" font-family="ui-sans-serif, sans-serif" font-size="11.5">CUDA/MSL/Vulkan CPU shims + SPIR-V</text>
+  </g>
+
+  <!-- Left Panel: Ada L4 Progression -->
+  <g>
+    <title>NVIDIA L4 (Ada sm_89) Cumulative Kernel Optimization Progression</title>
+    <rect x="44" y="196" width="546" height="314" rx="14" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="66" y="226" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="16" font-weight="700">NVIDIA L4 (Ada sm_89, 72W TDP) — Single-GPU Evolution</text>
+    <text x="66" y="246" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="12">Steady-state GH/s (nistp384, 76–78°C, block=256)</text>
+
+    <!-- Bars (max 8.5 GH/s => width 245px; right edge <= 479, value ends ~565 < 590) -->
+    <text x="66" y="286" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12">1f01948 Base 2-way</text>
+    <rect x="228" y="272" width="204" height="22" rx="5" fill="#334155"/>
+    <text x="441" y="288" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">7.09 GH/s</text>
+
+    <text x="66" y="330" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12">298e6b6 h4 Pruning</text>
+    <rect x="228" y="316" width="206" height="22" rx="5" fill="url(#barCyan)" opacity="0.7"/>
+    <text x="443" y="332" fill="#e2e8f0" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">7.16 GH/s</text>
+
+    <text x="66" y="374" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12">db59dfd t^1 GF(2)</text>
+    <rect x="228" y="360" width="217" height="22" rx="5" fill="url(#barCyan)" opacity="0.88"/>
+    <text x="454" y="376" fill="#e2e8f0" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">7.53 GH/s</text>
+
+    <text x="66" y="418" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12">c43df55 4-way C0</text>
+    <rect x="228" y="404" width="223" height="22" rx="5" fill="url(#barGreen)" opacity="0.85"/>
+    <text x="460" y="420" fill="#e2e8f0" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">7.75 GH/s</text>
+
+    <text x="66" y="462" fill="#34d399" font-family="ui-monospace, monospace" font-size="12" font-weight="700">dc5ae7a Full 4-way</text>
+    <rect x="228" y="448" width="226" height="22" rx="5" fill="url(#barGreen)"/>
+    <text x="463" y="464" fill="#34d399" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">7.83 GH/s</text>
+
+    <text x="66" y="494" fill="#64748b" font-family="ui-sans-serif, sans-serif" font-size="11.5">Cumulative gain on L4 #1: +10.4% (dual L4: 14.03 → 15.44 GH/s, regs=40, occ=6)</text>
+  </g>
+
+  <!-- Right Panel: Pascal GTX 1080 Ti Architecture-Aware Optimization -->
+  <g>
+    <title>Dual GTX 1080 Ti (Pascal sm_61) Wave-Aligned Grid &amp; Pre-Volta Auto 2-Way ILP</title>
+    <rect x="610" y="196" width="546" height="314" rx="14" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="632" y="226" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="16" font-weight="700">Dual GTX 1080 Ti (Pascal sm_61) — Pre-Volta Tuning</text>
+    <text x="632" y="246" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="12">Heat-soaked dual-GPU GH/s (nistp384, coexisting with idle local LLM)</text>
+
+    <!-- Bars (max 12.5 GH/s => width 235px; right edge <= 1041, value ends ~1126 < 1156) -->
+    <text x="632" y="294" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12">4-way, unaligned 3.2w</text>
+    <rect x="810" y="280" width="184" height="24" rx="5" fill="#334155"/>
+    <text x="1003" y="297" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">9.77 GH/s</text>
+
+    <text x="632" y="346" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="12">4-way, 3.0 exact waves</text>
+    <rect x="810" y="332" width="192" height="24" rx="5" fill="url(#barPurple)" opacity="0.8"/>
+    <text x="1011" y="349" fill="#e2e8f0" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">10.22 GH/s</text>
+
+    <text x="632" y="398" fill="#34d399" font-family="ui-monospace, monospace" font-size="12" font-weight="700">b45b959 2-way+Wave</text>
+    <rect x="810" y="384" width="202" height="24" rx="5" fill="url(#barGreen)"/>
+    <text x="1021" y="401" fill="#34d399" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">10.76 GH/s</text>
+
+    <text x="632" y="450" fill="#38bdf8" font-family="ui-monospace, monospace" font-size="12" font-weight="700">+100% Fan &amp; +75MHz VF</text>
+    <rect x="810" y="436" width="215" height="24" rx="5" fill="url(#barCyan)"/>
+    <text x="1034" y="453" fill="#38bdf8" font-family="ui-monospace, monospace" font-size="12.5" font-weight="700">11.46 GH/s</text>
+
+    <text x="632" y="494" fill="#64748b" font-family="ui-sans-serif, sans-serif" font-size="11.5">Code gain: +10.1% (regs 48→38, occ 5→6, grid=336); +cooling/VF: +17.3% total</text>
+  </g>
+</svg>

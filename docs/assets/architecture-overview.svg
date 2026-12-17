@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-label="gpg-fingerprint-filter-gpu Architecture Overview">
+  <!-- Zero bytes harmed in VRAM during the making of this fingerprint. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#fb7185"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Dark Card -->
+  <rect x="0" y="0" width="1200" height="660" rx="20" fill="url(#bg)"/>
+  <rect x="1.5" y="1.5" width="1197" height="657" rx="19" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="44" y="54" fill="#f8fafc" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="26" font-weight="700">Architecture Overview — Zero-VRAM Fused Kernel Pipeline</text>
+  <text x="44" y="80" fill="#94a3b8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14">Shared C++17 Cryptographic Core · Runtime Dialect JIT · Hot-Loadable Plugin ABI · Unidirectional Dependency Boundary</text>
+  <rect x="44" y="94" width="1112" height="2" fill="url(#accent)" opacity="0.65"/>
+
+  <!-- Layer 1: CLI & Host Core -->
+  <g>
+    <title>Shared C++17 Host Core — zero GPU SDK headers, executable reference specification</title>
+    <rect x="44" y="116" width="1112" height="148" rx="14" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.7"/>
+    <text x="64" y="144" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">LAYER 1 · SHARED HOST CORE (src/core/ + src/main.cpp — ZERO GPU SDK HEADERS)</text>
+
+    <!-- 4 inner boxes -->
+    <rect x="64" y="160" width="250" height="86" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="80" y="185" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="14" font-weight="700">Keygen &amp; Packet Engine</text>
+    <text x="80" y="206" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="11.5">gpg_helper / fast_25519</text>
+    <text x="80" y="225" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="11.5">v4 / v5 / v6 · OpenSSH &amp; Certs</text>
+
+    <rect x="334" y="160" width="250" height="86" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="350" y="185" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="14" font-weight="700">GF(2) &amp; Block 0 Precomp</text>
+    <text x="350" y="206" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="11.5">sha1_precomp / build_sha256</text>
+    <text x="350" y="225" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="11.5">Rounds 0-5 fold · Extra wk[]</text>
+
+    <rect x="604" y="160" width="250" height="86" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="620" y="185" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="14" font-weight="700">Pattern DSL &amp; SWAR AST</text>
+    <text x="620" y="206" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="11.5">pattern_compiler.cpp</text>
+    <text x="620" y="225" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="11.5">Hex / 6-bit Base64 · Guard Pruning</text>
+
+    <rect x="874" y="160" width="262" height="86" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="890" y="185" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="14" font-weight="700">Runtime Dialect Emitter</text>
+    <text x="890" y="206" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="11.5">CUDA · MSL · GLSL · Slang</text>
+    <text x="890" y="225" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="11.5">R75 (h4) / R60 (h7) Early-Exit</text>
+  </g>
+
+  <!-- Unidirectional Boundary Bus -->
+  <line x1="600" y1="264" x2="600" y2="306" stroke="#38bdf8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>
+  <rect x="330" y="274" width="540" height="24" rx="12" fill="#0f172a" stroke="#34d399" stroke-dasharray="5,4"/>
+  <text x="600" y="290" text-anchor="middle" fill="#34d399" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600">Plugin ABI v1 (dlopen / LoadLibraryA) · PreparedSearchJob + 260B MatchBuffer</text>
+
+  <!-- Layer 2: Backends -->
+  <g>
+    <title>Pluggable Compute Backends — dual-slot async pipeline with zero intermediate VRAM writes</title>
+    <rect x="44" y="314" width="1112" height="196" rx="14" fill="#0f172a" stroke="#34d399" stroke-width="1.5" stroke-opacity="0.7"/>
+    <text x="64" y="342" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">LAYER 2 · COMPUTE BACKENDS (src/backends/ — REGISTER-RESIDENT FUSED KERNELS)</text>
+
+    <!-- CUDA -->
+    <rect x="64" y="358" width="260" height="134" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="80" y="384" fill="#38bdf8" font-family="ui-sans-serif, sans-serif" font-size="15" font-weight="700">CUDA (NVRTC JIT)</text>
+    <text x="80" y="405" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• sm_70+: 4-way ILP + h4 Cold Path</text>
+    <text x="80" y="424" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• sm_50-62: Auto 2-way (38 regs)</text>
+    <text x="80" y="443" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• Wave-Aligned Grid (2×SM×occ)</text>
+    <text x="80" y="462" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">PTX LOP3 · Dual-Slot Streams</text>
+    <text x="80" y="480" fill="#34d399" font-family="ui-monospace, monospace" font-size="11">L4 / 1080 Ti / T4 Verified</text>
+
+    <!-- Metal -->
+    <rect x="340" y="358" width="256" height="134" rx="10" fill="#1e293b" stroke="#475569"/>
+    <text x="356" y="384" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="15" font-weight="700">Apple Metal (MSL)</text>
+    <text x="356" y="405" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• Runtime MSL Compilation</text>
+    <text x="356" y="424" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• simd_all() Early-Exit Ballot</text>
+    <text x="356" y="443" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• 2-way GF(2) Diff Schedule</text>
+    <text x="356" y="462" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">Zero-Copy Unified Memory</text>
+    <text x="356" y="480" fill="#34d399" font-family="ui-monospace, monospace" font-size="11">Apple Silicon M4 Pro Verified</text>
+
+    <!-- Vulkan -->
+    <rect x="612" y="358" width="256" height="134" rx="10" fill="#1e293b" stroke="#475569"/>
+    <text x="628" y="384" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="15" font-weight="700">Vulkan (GLSL → SPIR-V)</text>
+    <text x="628" y="405" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• Cross-Vendor Compute Path</text>
+    <text x="628" y="424" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• Optional Subgroup Vote Ext</text>
+    <text x="628" y="443" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• 8B Push-Constant Dispatch</text>
+    <text x="628" y="462" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">shaderc / glslangValidator</text>
+    <text x="628" y="480" fill="#34d399" font-family="ui-monospace, monospace" font-size="11">CI-Gated SPIR-V Validation</text>
+
+    <!-- CPU -->
+    <rect x="884" y="358" width="252" height="134" rx="10" fill="#1e293b" stroke="#475569"/>
+    <text x="900" y="384" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="15" font-weight="700">Reference CPU Backend</text>
+    <text x="900" y="405" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• Executable Ground Truth</text>
+    <text x="900" y="424" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• ARMv8-SHA2 Hardware Intrinsics</text>
+    <text x="900" y="443" fill="#e2e8f0" font-family="ui-sans-serif, sans-serif" font-size="12">• Zero GPU Driver Dependencies</text>
+    <text x="900" y="462" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">GF(2) + SWAR + R60/R75</text>
+    <text x="900" y="480" fill="#34d399" font-family="ui-monospace, monospace" font-size="11">11,301 Offline Assertions</text>
+  </g>
+
+  <!-- Arrow to Layer 3 -->
+  <line x1="600" y1="510" x2="600" y2="544" stroke="#34d399" stroke-width="2.5" marker-end="url(#arrowGreen)"/>
+
+  <!-- Layer 3: Verification, Exclusive Key Output & Hygiene -->
+  <g>
+    <title>Post-Match CPU Verification &amp; Exclusive 0600 Secret-Key Persistence</title>
+    <rect x="44" y="550" width="544" height="84" rx="12" fill="#0f172a" stroke="#475569"/>
+    <text x="64" y="576" fill="#f8fafc" font-family="ui-sans-serif, sans-serif" font-size="14" font-weight="700">Host Re-Verification &amp; Exclusive Secret-Key Output</text>
+    <text x="64" y="598" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="11.5">O_EXCL / CREATE_NEW · chmod 0600 · Zero Network Telemetry</text>
+    <text x="64" y="618" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="11.5">Every GPU hit is recomputed and verified on CPU before writing .gpg / OpenSSH files</text>
+
+    <rect x="612" y="550" width="544" height="84" rx="12" fill="#0f172a" stroke="url(#amber)" stroke-width="1.5"/>
+    <text x="632" y="576" fill="#fbbf24" font-family="ui-sans-serif, sans-serif" font-size="14" font-weight="700">Offline Quality &amp; Security Gates (CI + CTest)</text>
+    <text x="632" y="598" fill="#cbd5e1" font-family="ui-monospace, monospace" font-size="11.5">CPU-Shim GPU Kernel Equivalence · SPIR-V Gate · Static Backends</text>
+    <text x="632" y="618" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="11.5">Sanitization Guardrail · Binary Allowlist · Link &amp; SVG Checks</text>
+  </g>
+</svg>
