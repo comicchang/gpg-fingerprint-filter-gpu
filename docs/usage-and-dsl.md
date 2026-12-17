@@ -14,8 +14,8 @@ Matched keys are verified on the CPU and written atomically (`O_EXCL` / `CREATE_
 
 | Flag | Description | Default |
 |---|---|---|
-| `-a, --algorithm <ALGO>` | Target key algorithm (case-insensitive, `-`/`_` ignored; `-a list` prints all 22) | `rsa` (RSA-2048; alias of `rsa2048`) |
-| `--backend <NAME>` | `auto`, `cuda`, `metal`, `vulkan` (`vk`), or `cpu` | `auto` |
+| `-a, --algorithm <ALGO>` | Target key algorithm (case-insensitive, `-`/`_` ignored; `-a list` prints all 34: 22 OpenPGP + 12 OpenSSH) | `rsa` (RSA-2048; alias of `rsa2048`) |
+| `--backend <NAME>` | `auto`, `cuda`, `metal`, `vulkan` (`vk`), `cpu`, or `slang` (`--dump-kernel`/`--dry-run` only) | `auto` |
 | `-d, --device <IDS\|all>` | Comma-separated device ordinals (`0`, `0,1`) or `all` | `0` |
 | `-b, --base-time <TIME>` | Upper timestamp bound: `0`/`now`, UNIX epoch, or `YYYY-MM-DD` | `now` |
 | `-t, --time-offset <DUR>` | Max backward timestamp search window per key (`s`/`m`/`h`/`d`/`y` suffix) | `15552000` (`180d`) |
@@ -35,17 +35,17 @@ Matched keys are verified on the CPU and written atomically (`O_EXCL` / `CREATE_
 | Flag | Description |
 |---|---|
 | `--device-info` | List all detected devices across backends (plus load errors for missing drivers) and exit |
-| `--list-algorithms` | Print the full 22-algorithm table (packet version, hash, block count, aliases) and exit |
+| `--list-algorithms` | Print the full 34-algorithm table (22 OpenPGP + 12 OpenSSH) and exit |
 | `--dry-run` | Parse pattern, print exact hit probability & difficulty in bits, and exit (no GPU needed) |
 | `--dump-kernel` | Print the JIT-generated fused kernel source for the selected `--backend` and `-a` |
 
-> Value flags accept both `--flag value` and `--flag=value` syntax.
+> Value flags accept both `--flag value` and `--flag=value` syntax. For OpenSSH-specific flags (`--ssh-principals`, `--ssh-key-id`, `--ssh-valid-after`, `--ssh-valid-before`, `--ssh-ca`, `--ssh-pubkey`, `--ssh-host-cert`, `--ssh-ignore-case`), see [`docs/ssh-vanity-guide.md`](ssh-vanity-guide.md).
 
 ### Environment Variables
 
 | Variable | Description | Default |
 |---|---|---|
-| `GPG_CUDA_GRID_MULT` | CUDA blocks per SM (`1..64`) | `16` |
+| `GPG_CUDA_GRID_MULT` | CUDA blocks per SM (`1..64`); unset auto-aligns to `2 × occ_blocks` waves | `auto (2× occ)` |
 | `GPG_CUDA_MAXRREGCOUNT` | NVRTC `--maxrregcount` cap (`16..255`) | compiler default |
 | `GPG_VULKAN_SUBGROUP` | Set `1` to enable Vulkan `subgroupAll` Round-75 early exit | `0` |
 | `GPG_FILTER_BACKEND_DIR` | Extra directory searched first for backend plugins | unset |
@@ -70,7 +70,7 @@ Plain patterns match the **suffix** (end) of the fingerprint by default.
 
 ### Practical Speed Tips
 
-1. **Backreferences are $16\times$ cheaper than fixed literals**: `x{10}` matches `0000000000` through `ffffffffff` (16 valid targets), so it requires $16^9$ hashes instead of $16^{10}$ — **18 seconds** on an M4 Pro instead of 5 minutes.
+1. **Backreferences are $16\times$ cheaper than fixed literals**: `x{10}` matches `0000000000` through `ffffffffff` (16 valid targets), so it requires $16^9$ hashes instead of $16^{10}$ — **~15 seconds** on an Apple M4 Pro (Metal) instead of ~4 minutes.
 2. **Combine wishlists with `|`**: Searching `"deadbeef00|cafebabe00|x{10}|(xy){5}"` in a single pass costs zero extra hash work and multiplies your match rate.
 3. **Widen `-t` for slow-keygen curves**: For RSA or Brainpool, pass `-t 2y` (`63072000` seconds) so each expensive CPU keypair feeds 63M GPU timestamp checks instead of 15.5M.
 

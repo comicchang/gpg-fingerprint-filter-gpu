@@ -39,3 +39,7 @@
   GitHub social preview, architecture & measured CUDA profile SVGs (`docs/assets/`), GitHub Pro community
   files (`CODE_OF_CONDUCT.md`, `ROADMAP.md`, `.github/CODEOWNERS`), and automated offline repository hygiene
   gate (`tests/repo_hygiene_check.py` + `.github/workflows/repo-hygiene.yml`).
+- Polished CLI diagnostics and test hygiene (`--list-algorithms` now reports all 34 algorithms: 22 OpenPGP +
+  12 OpenSSH; updated `GPG_CUDA_GRID_MULT` help default to `auto (2x occ)`; eliminated `-Wshadow` warnings in
+  `tests/test_all.cpp`), and refreshed architecture/DSL/SSH docs and Apple M4 Pro benchmarks (`4.54 GH/s` Metal
+  `ed25519`, `2.22 GH/s` `nistp384`, `4.47 GH/s` Vulkan `ed25519`, `460.2 MH/s` ARMv8-SHA2 CPU `ed25519-v6`).

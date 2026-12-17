@@ -19,13 +19,14 @@ Two protocol details govern vanity fingerprint search for SSH authentication and
 
 ## 2. Supported SSH Modes
 
-| Mode (`-a`) | Artifact Type | Search Mechanism | M4 Pro CPU Speed |
+| Mode (`-a`) | Artifact Type | Search Mechanism | Measured Speed (Apple M4 Pro) |
 |---|---|---|---|
-| `ssh-ed25519` | `OPENSSH PRIVATE KEY` + `.pub` | Lock-free `fast_25519` seed search + 1-block (51 B) SHA-256 | ~1.2–1.8 MH/s |
-| `ssh-rsa` (`ssh-rsa2048`) | `OPENSSH PRIVATE KEY` + `.pub` | Fixed $N = p \cdot q$, odd 31-bit exponent stepping ($e = e_0 - 2k$), precomputed 5-block SHA-256 (+ CUDA/Metal/Vulkan fused kernel) | ~50–70 MH/s (multi-GH/s on GPU) |
-| `ssh-rsa3072` / `ssh-rsa4096` | `OPENSSH PRIVATE KEY` + `.pub` | Fixed $N = p \cdot q$, precomputed 7/9-block SHA-256 exponent stepping | ~35–55 MH/s |
-| `ssh-cert` | `ssh-ed25519-cert-v01@openssh.com` (+ key & CA) | Vanity `ssh-ed25519` key + ECDSA P-256 CA signature (or Montgomery `serial` search when `--ssh-pubkey` is passed) | ~1.5 MH/s (fresh key) / ~15.5 MH/s (fixed pubkey) |
-| `ssh-rsa-cert` | `ssh-rsa-cert-v01@openssh.com` (+ key & CA) | High-speed `ssh-rsa2048` exponent stepping + ECDSA P-256 CA signature | ~50–70 MH/s |
+| `ssh-ed25519` | `OPENSSH PRIVATE KEY` + `.pub` | Lock-free `fast_25519` seed search + 1-block (51 B) SHA-256 | ~1.2–1.8 MH/s (CPU) |
+| `ssh-nistp256` / `384` / `521` | `OPENSSH PRIVATE KEY` + `.pub` | Montgomery ECDSA batch stepping + 2–3-block SHA-256 | multi-MH/s (CPU) |
+| `ssh-rsa` (`ssh-rsa2048`) | `OPENSSH PRIVATE KEY` + `.pub` | Fixed $N = p \cdot q$, odd 31-bit exponent stepping ($e = e_0 - 2k$), precomputed 5-block SHA-256 (+ CUDA/Metal/Vulkan fused kernel) | **~336 MH/s** (Metal GPU) · ~50–70 MH/s (CPU) |
+| `ssh-rsa3072` / `ssh-rsa4096` | `OPENSSH PRIVATE KEY` + `.pub` | Fixed $N = p \cdot q$, precomputed 7/9-block SHA-256 exponent stepping | ~35–55 MH/s (CPU) |
+| `ssh-cert` / `ssh-nistp*-cert` | `*-cert-v01@openssh.com` (+ key & CA) | Vanity underlying key + ECDSA P-256 / Ed25519 CA signature (or Montgomery `serial` search when `--ssh-pubkey` is passed) | ~1.5 MH/s (fresh key) / ~15.5 MH/s (fixed pubkey) |
+| `ssh-rsa-cert` | `ssh-rsa-cert-v01@openssh.com` (+ key & CA) | High-speed `ssh-rsa2048` exponent stepping + CA signature | **~336 MH/s** (Metal GPU) · ~50–70 MH/s (CPU) |
 
 ---
 

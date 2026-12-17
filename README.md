@@ -70,20 +70,20 @@ The CPU backend is the executable specification: backend-specific code (`src/bac
 | **Tesla T4 (`sm_75`) — Fused vs Legacy** | `ed25519`: `3.55 → 6.80–6.85 GH/s` (**1.92×**) · `cv25519`: `1.49 → 3.40–3.64 GH/s` (**2.44×**) | Eliminates ~40 GB intermediate VRAM (`260 B`/slot); `fast_25519` keygen **~300×** faster (`~120k–142k keys/s/core`) |
 | **NVIDIA L4 (`sm_89`, 72W TDP)** | `nistp384`: **`7.83 GH/s`** single / **`15.44 GH/s`** dual (**`+10.05%`** vs baseline) | Full 4-way ILP + `h4` cold recompute (`regs=40, lmem=0, occ=6`, 100% Ada SM occupancy) |
 | **Dual GTX 1080 Ti (`sm_61`, Pascal)** | `nistp384`: **`10.76 GH/s`** code-only (**`+10.1%`**) / **`11.46 GH/s`** tuned | Auto pre-Volta 2-way ILP + wave-aligned grid (`regs=38, lmem=0, occ=6, grid=336`); tuned with 100% fan & `+75 MHz` VF |
-| **Apple M4 Pro (16C GPU / 12C CPU, AC)** | Metal: `ed25519` **`3.59–3.81 GH/s`**, `nistp384` **`1.98–2.09 GH/s`** · Vulkan: **`3.86 / 1.57 GH/s`** | 12-core ARMv8-SHA2 CPU: `ed25519-v6` **`~429 MH/s`**, `ed448` **`~191 MH/s`**, `ed25519` **`101.3 MH/s`** |
+| **Apple M4 Pro (16C GPU / 12C CPU, AC)** | Metal: `ed25519` **`4.54 GH/s`**, `cv25519` **`2.32 GH/s`**, `nistp384` **`2.22 GH/s`** · Vulkan: **`4.47 / 1.58 GH/s`** | +26.5% on Metal `ed25519` vs pre-GF(2) `3.59 GH/s`; 12-core ARMv8-SHA2 CPU: `ed25519-v6` **`460.2 MH/s`**, `ed448` **`218.4 MH/s`** |
 
 ### Measured Multi-Algorithm Matrix (Tesla T4 CUDA vs Apple M4 Pro)
 
 | Algorithm (`-a`) | Format & Blocks / ts | CPU Keygen (1T M4 Pro) | Tesla T4 CUDA (`★`) | M4 Pro Metal (`★`) | M4 Pro Vulkan (`★`) | M4 Pro 12T CPU (`★`) |
 |---|---|---:|---:|---:|---:|---:|
-| `ed25519` | v4 · 1×SHA-1 | `8.4 µs` | **6.51–6.85 GH/s** | **3.59–3.81 GH/s** | **3.86 GH/s** | 101.3 MH/s |
-| `cv25519` (`x25519`) | v4 · 2×SHA-1 | `7.0 µs` | **3.40–3.64 GH/s** | **1.98–2.08 GH/s** | — | 62.6 MH/s |
-| `nistp256` / `nistp384` (`+ecdh`) | v4 · 2×SHA-1 | `5.3 / 9.8 ms` | **3.37–3.93 GH/s** | **1.97–2.09 GH/s** | **1.57 GH/s** | — |
-| `nistp521` / `brainpool512` (`+ecdh`) | v4 · 3×SHA-1 | `19.7 ms` | **2.30–2.68 GH/s** | **1.34–1.42 GH/s** | **0.85 GH/s** | 41.2 MH/s |
-| `rsa2048` / `rsa3072` / `rsa4096` | v4 · 5 / 7 / 9×SHA-1 | `40 / 306 / 384 ms` | **0.85 / 0.50 / 0.11 GH/s** | **0.79 / 0.56 / 0.32 GH/s** | — | 23.5 / — / 5.5 MH/s |
-| `ed448` / `cv448` | v5 · 2×SHA-256 | `3.8 / 5.2 ms` | **1.31–1.49 GH/s** | **0.76–0.78 GH/s** | **0.59 GH/s** | **~191 MH/s** *(ARMv8-SHA2)* |
-| `ed25519-v6` / `x25519-v6` | v6 · 1×SHA-256 | `8.4 / 7.0 µs` | **2.30 GH/s** | **1.31–1.34 GH/s** | **1.23 GH/s** | **~429 MH/s** *(ARMv8-SHA2)* |
-| `ssh-rsa` / `ssh-cert` | OpenSSH SHA-256 | — | multi-GH/s (`ssh-rsa`) | multi-GH/s (`ssh-rsa`) | — | **~50–70 / ~15.5 MH/s** |
+| `ed25519` | v4 · 1×SHA-1 | `8.4 µs` | **6.51–6.85 GH/s** | **4.54 GH/s** | **4.47 GH/s** | 92–101 MH/s |
+| `cv25519` (`x25519`) | v4 · 2×SHA-1 | `7.0 µs` | **3.40–3.64 GH/s** | **2.32 GH/s** | — | 62.6 MH/s |
+| `nistp256` / `nistp384` (`+ecdh`) | v4 · 2×SHA-1 | `5.3 / 9.8 ms` | **3.37–3.93 GH/s** | **2.22 GH/s** | **1.58 GH/s** | 46.0 MH/s |
+| `nistp521` / `brainpool512` (`+ecdh`) | v4 · 3×SHA-1 | `19.7 ms` | **2.30–2.68 GH/s** | **1.44 GH/s** | **0.85 GH/s** | 41.2 MH/s |
+| `rsa2048` / `rsa3072` / `rsa4096` | v4 · 5 / 7 / 9×SHA-1 | `40 / 306 / 384 ms` | **0.85 / 0.50 / 0.11 GH/s** | **0.84 / 0.56 / 0.32 GH/s** | — | 23.5 / — / 5.5 MH/s |
+| `ed448` / `cv448` | v5 · 2×SHA-256 | `3.8 / 5.2 ms` | **1.31–1.49 GH/s** | **790.3 MH/s** | **740.5 MH/s** | **218.4 MH/s** *(ARMv8-SHA2)* |
+| `ed25519-v6` / `x25519-v6` | v6 · 1×SHA-256 | `8.4 / 7.0 µs` | **2.30 GH/s** | **1.35 GH/s** | **1.33 GH/s** | **460.2 MH/s** *(ARMv8-SHA2)* |
+| `ssh-rsa` / `ssh-ed25519` / `ssh-cert` | OpenSSH SHA-256 | — | GPU (`ssh-rsa`) | **336.2 MH/s** (`ssh-rsa`) | — | **1.18 MH/s** (`ed25519`) · **~15.5 MH/s** (`cert`) |
 
 ### Cross-Hardware Throughput & Expected Vanity ETA
 
@@ -111,16 +111,16 @@ The CPU backend is the executable specification: backend-specific code (`src/bac
 
 | Apple Silicon Chip | GPU Cores | `ed25519` (1×SHA-1) | `nistp384` (2×SHA-1) | `ed25519 x{10}` (36b) | `ed25519 x{12}` (44b) | `ed25519 x{14}` (52b) | `ed25519 x{16}` (60b) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| M1 *(Est.)* | 8C | ~1.08 GH/s | ~0.60 GH/s | ~1 min | ~4.5 h | ~48.3 d | ~33.8 yr |
-| M1 Pro *(Est.)* | 16C | ~2.15 GH/s | ~1.19 GH/s | ~32 s | ~2.3 h | ~24.2 d | ~17.0 yr |
-| M4 *(Est.)* | 10C | ~2.24 GH/s | ~1.24 GH/s | ~31 s | ~2.2 h | ~23.3 d | ~16.3 yr |
-| M2 Pro *(Est.)* | 19C | ~2.77 GH/s | ~1.53 GH/s | ~25 s | ~1.8 h | ~18.8 d | ~13.2 yr |
-| M3 Pro *(Est.)* | 18C | ~3.06 GH/s | ~1.69 GH/s | ~22 s | ~1.6 h | ~17.0 d | ~11.9 yr |
-| **M4 Pro** (`★`) | **16C** | **3.59–3.81 GH/s** ★ | **1.98–2.09 GH/s** ★ | **19 s** | **1.4 h** | **14.5 d** | **10.2 yr** |
-| M5 Pro *(Est.)* | 20C | ~5.18 GH/s | ~2.86 GH/s | ~13 s | ~57 min | ~10.1 d | ~7.1 yr |
-| M4 Max *(Est.)* | 40C | ~8.98 GH/s | ~4.95 GH/s | ~8 s | ~33 min | ~5.8 d | ~4.1 yr |
+| M1 *(Est.)* | 8C | ~1.36 GH/s | ~0.67 GH/s | ~50 s | ~3.6 h | ~38.3 d | ~26.8 yr |
+| M1 Pro *(Est.)* | 16C | ~2.72 GH/s | ~1.33 GH/s | ~25 s | ~1.8 h | ~19.1 d | ~13.4 yr |
+| M4 *(Est.)* | 10C | ~2.84 GH/s | ~1.39 GH/s | ~24 s | ~1.7 h | ~18.4 d | ~12.9 yr |
+| M2 Pro *(Est.)* | 19C | ~3.50 GH/s | ~1.71 GH/s | ~20 s | ~1.4 h | ~14.9 d | ~10.5 yr |
+| M3 Pro *(Est.)* | 18C | ~3.86 GH/s | ~1.89 GH/s | ~18 s | ~1.3 h | ~13.5 d | ~9.5 yr |
+| **M4 Pro** (`★`) | **16C** | **4.54 GH/s** ★ | **2.22 GH/s** ★ | **15 s** | **1.1 h** | **11.5 d** | **8.0 yr** |
+| M5 Pro *(Est.)* | 20C | ~6.54 GH/s | ~3.20 GH/s | ~11 s | ~45 min | ~8.0 d | ~5.6 yr |
+| M4 Max *(Est.)* | 40C | ~11.35 GH/s | ~5.55 GH/s | ~6 s | ~26 min | ~4.6 d | ~3.2 yr |
 
-<sub>Apple Silicon estimates anchor to our AC-powered Apple M4 Pro 16C measurement (`★ 3.59 GH/s` sustained AC / `3.81 GH/s` ABBA on `ed25519`; `★ 1.98–2.09 GH/s` on `nistp384`), scaled via median 3DMark / Geekbench 6 Compute ratios and same-generation GPU core counts (`±20%`, subject to chassis thermal headroom).</sub>
+<sub>Apple Silicon estimates anchor to our AC-powered Apple M4 Pro 16C measurement on the latest 80-round GF(2) + `t^1` kernel (`★ 4.54 GH/s` on `ed25519`, `★ 2.22 GH/s` on `nistp384`), scaled via median 3DMark / Geekbench 6 Compute ratios and same-generation GPU core counts (`±20%`, subject to chassis thermal headroom).</sub>
 
 #### Pattern Difficulty & ETA Rules of Thumb
 
