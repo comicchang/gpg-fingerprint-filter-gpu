@@ -23,7 +23,7 @@
 <p align="center">
   <a href="#why-this-project">Why</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="#benchmarks--highlights">Benchmarks</a> ·
+  <a href="#benchmarks--performance">Benchmarks</a> ·
   <a href="#supported-algorithms">Algorithms</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#repository-layout">Layout</a> ·
@@ -55,30 +55,97 @@ The CPU backend is the executable specification: backend-specific code (`src/bac
 
 ---
 
-## Benchmarks & Highlights
+## Benchmarks & Performance
 
 <p align="center">
   <img src="docs/assets/benchmarks-and-profile.svg" alt="CUDA Kernel Optimization Profile on NVIDIA L4 and Dual GTX 1080 Ti" width="100%">
 </p>
 
-| Metric | Measured Result | Hardware / Scope |
+> **Legend**: **`★`** = silicon-verified measurement in this repository (median of repeated runs; see [`bench/README.md`](bench/README.md)); **`~`** = scaled cross-hardware estimate with methodology disclosed below.
+
+### Measured Highlights vs Legacy Engine (`740efd8`)
+
+| Milestone / Hardware | Measured Result (`★`) | Notes |
 |---|---|---|
-| **Intermediate VRAM traffic** | **`0 bytes`** (`260 B` atomic match ring buffer/slot) | All GPU backends (CUDA, Metal, Vulkan) |
-| **Ada (`sm_89`) `nistp384` throughput** | **`7.83 GH/s`** single / **`15.44 GH/s`** dual (`+10.05%` vs baseline) | NVIDIA L4 (72W TDP), `regs=40, lmem=0, occ=6` |
-| **Pascal (`sm_61`) `nistp384` throughput** | **`10.76 GH/s`** code-only (`+10.1%`) / **`11.46 GH/s`** tuned | Dual GTX 1080 Ti (heat-soaked), `regs=38, lmem=0, occ=6` |
-| **Turing (`sm_75`) & Apple Silicon** | `ed25519`: **`~6.8 / ~3.8 GH/s`** · `nistp384`: **`~3.9 / ~2.1 GH/s`** | Tesla T4 / Apple M4 Pro (Metal) |
-| **Offline correctness suite** | **`11,301+` assertions** (CUDA/MSL/Vulkan CPU shims + SPIR-V) | Zero GPU required (`ctest` + `repo_hygiene_check.py`) |
+| **Tesla T4 (`sm_75`) — Fused vs Legacy** | `ed25519`: `3.55 → 6.80–6.85 GH/s` (**1.92×**) · `cv25519`: `1.49 → 3.40–3.64 GH/s` (**2.44×**) | Eliminates ~40 GB intermediate VRAM (`260 B`/slot); `fast_25519` keygen **~300×** faster (`~120k–142k keys/s/core`) |
+| **NVIDIA L4 (`sm_89`, 72W TDP)** | `nistp384`: **`7.83 GH/s`** single / **`15.44 GH/s`** dual (**`+10.05%`** vs baseline) | Full 4-way ILP + `h4` cold recompute (`regs=40, lmem=0, occ=6`, 100% Ada SM occupancy) |
+| **Dual GTX 1080 Ti (`sm_61`, Pascal)** | `nistp384`: **`10.76 GH/s`** code-only (**`+10.1%`**) / **`11.46 GH/s`** tuned | Auto pre-Volta 2-way ILP + wave-aligned grid (`regs=38, lmem=0, occ=6, grid=336`); tuned with 100% fan & `+75 MHz` VF |
+| **Apple M4 Pro (16C GPU / 12C CPU, AC)** | Metal: `ed25519` **`3.59–3.81 GH/s`**, `nistp384` **`1.98–2.09 GH/s`** · Vulkan: **`3.86 / 1.57 GH/s`** | 12-core ARMv8-SHA2 CPU: `ed25519-v6` **`~429 MH/s`**, `ed448` **`~191 MH/s`**, `ed25519` **`101.3 MH/s`** |
+
+### Measured Multi-Algorithm Matrix (Tesla T4 CUDA vs Apple M4 Pro)
+
+| Algorithm (`-a`) | Format & Blocks / ts | CPU Keygen (1T M4 Pro) | Tesla T4 CUDA (`★`) | M4 Pro Metal (`★`) | M4 Pro Vulkan (`★`) | M4 Pro 12T CPU (`★`) |
+|---|---|---:|---:|---:|---:|---:|
+| `ed25519` | v4 · 1×SHA-1 | `8.4 µs` | **6.51–6.85 GH/s** | **3.59–3.81 GH/s** | **3.86 GH/s** | 101.3 MH/s |
+| `cv25519` (`x25519`) | v4 · 2×SHA-1 | `7.0 µs` | **3.40–3.64 GH/s** | **1.98–2.08 GH/s** | — | 62.6 MH/s |
+| `nistp256` / `nistp384` (`+ecdh`) | v4 · 2×SHA-1 | `5.3 / 9.8 ms` | **3.37–3.93 GH/s** | **1.97–2.09 GH/s** | **1.57 GH/s** | — |
+| `nistp521` / `brainpool512` (`+ecdh`) | v4 · 3×SHA-1 | `19.7 ms` | **2.30–2.68 GH/s** | **1.34–1.42 GH/s** | **0.85 GH/s** | 41.2 MH/s |
+| `rsa2048` / `rsa3072` / `rsa4096` | v4 · 5 / 7 / 9×SHA-1 | `40 / 306 / 384 ms` | **0.85 / 0.50 / 0.11 GH/s** | **0.79 / 0.56 / 0.32 GH/s** | — | 23.5 / — / 5.5 MH/s |
+| `ed448` / `cv448` | v5 · 2×SHA-256 | `3.8 / 5.2 ms` | **1.31–1.49 GH/s** | **0.76–0.78 GH/s** | **0.59 GH/s** | **~191 MH/s** *(ARMv8-SHA2)* |
+| `ed25519-v6` / `x25519-v6` | v6 · 1×SHA-256 | `8.4 / 7.0 µs` | **2.30 GH/s** | **1.31–1.34 GH/s** | **1.23 GH/s** | **~429 MH/s** *(ARMv8-SHA2)* |
+| `ssh-rsa` / `ssh-cert` | OpenSSH SHA-256 | — | multi-GH/s (`ssh-rsa`) | multi-GH/s (`ssh-rsa`) | — | **~50–70 / ~15.5 MH/s** |
+
+### Cross-Hardware Throughput & Expected Vanity ETA
+
+#### CUDA (NVIDIA GPUs) — Anchored to Measured T4, GTX 1080 Ti & L4
+
+| GPU | Arch / SMs | `ed25519` (1×SHA-1) | `nistp384` (2×SHA-1) | `ed25519 x{12}` (44b) | `nistp384 x{14}\|..` (50.4b) | `ed25519 x{16}` (60b) |
+|---|---|---:|---:|---:|---:|---:|
+| **Tesla T4** (`★`) | `sm_75` · 40 SM | **6.51–6.85 GH/s** ★ | **3.93 GH/s** ★ | 43 min | 4.4 d | 5.4 yr |
+| **GTX 1080 Ti (1×)** (`★`) | `sm_61` · 28 SM | ~9.4 GH/s | **5.38 GH/s** ★ | ~31 min | **3.2 d** | ~3.9 yr |
+| **2× GTX 1080 Ti** (`★`) | `sm_61` · 56 SM | ~18.8 GH/s | **10.76 GH/s** ★ *(11.46 tuned)* | ~16 min | **1.6 d** *(1.5 d tuned)* | ~1.9 yr |
+| **NVIDIA L4 (1×)** (`★`) | `sm_89` · 58 SM | ~13.7 GH/s | **7.83 GH/s** ★ | ~21 min | **2.2 d** | ~2.7 yr |
+| **2× NVIDIA L4** (`★`) | `sm_89` · 116 SM | ~27.0 GH/s | **15.44 GH/s** ★ | ~11 min | **1.1 d** | ~1.4 yr |
+| RTX 3060 *(Est.)* | `sm_86` · 28 SM | ~5.9 GH/s | ~3.4 GH/s | ~49 min | ~5.1 d | ~6.1 yr |
+| RTX 4060 *(Est.)* | `sm_89` · 24 SM | ~7.0 GH/s | ~4.0 GH/s | ~42 min | ~4.3 d | ~5.2 yr |
+| RTX 3080 *(Est.)* | `sm_86` · 68 SM | ~13.9 GH/s | ~7.9 GH/s | ~21 min | ~2.2 d | ~2.6 yr |
+| RTX 4070 *(Est.)* | `sm_89` · 46 SM | ~13.6 GH/s | ~7.8 GH/s | ~22 min | ~2.2 d | ~2.7 yr |
+| A100 80GB *(Est.)* | `sm_80` · 108 SM | ~18.2 GH/s | ~10.4 GH/s | ~16 min | ~1.7 d | ~2.0 yr |
+| RTX 4080 *(Est.)* | `sm_89` · 76 SM | ~22.8 GH/s | ~13.0 GH/s | ~13 min | ~1.3 d | ~1.6 yr |
+| RTX 4090 *(Est.)* | `sm_89` · 128 SM | ~38.5 GH/s | ~22.0 GH/s | ~8 min | ~19.0 h | ~347 d |
+| RTX 5090 *(Est.)* | `sm_120` · 170 SM | ~88.0 GH/s | ~50.3 GH/s | ~3 min | ~8.3 h | ~152 d |
+
+<sub>CUDA estimates scale from our measured `sm_89` L4 anchor (`7.83 GH/s` `nistp384` at `58 SM × ~1.98 GHz`, `dc5ae7a` 4-way ILP) via `SM × boost clock × INT32/SM` (`±25–35%` depending on power limit, sustained clock, and Blackwell `2× INT32/SM` dual-issue utilization). `ed25519` scales at `~1.75×` of `nistp384` (measured `1.73×` on T4, `1.82×` on M4 Pro).</sub>
+
+#### Metal (Apple Silicon) — Anchored to Measured Apple M4 Pro (16C)
+
+| Apple Silicon Chip | GPU Cores | `ed25519` (1×SHA-1) | `nistp384` (2×SHA-1) | `ed25519 x{10}` (36b) | `ed25519 x{12}` (44b) | `ed25519 x{14}` (52b) | `ed25519 x{16}` (60b) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| M1 *(Est.)* | 8C | ~1.08 GH/s | ~0.60 GH/s | ~1 min | ~4.5 h | ~48.3 d | ~33.8 yr |
+| M1 Pro *(Est.)* | 16C | ~2.15 GH/s | ~1.19 GH/s | ~32 s | ~2.3 h | ~24.2 d | ~17.0 yr |
+| M4 *(Est.)* | 10C | ~2.24 GH/s | ~1.24 GH/s | ~31 s | ~2.2 h | ~23.3 d | ~16.3 yr |
+| M2 Pro *(Est.)* | 19C | ~2.77 GH/s | ~1.53 GH/s | ~25 s | ~1.8 h | ~18.8 d | ~13.2 yr |
+| M3 Pro *(Est.)* | 18C | ~3.06 GH/s | ~1.69 GH/s | ~22 s | ~1.6 h | ~17.0 d | ~11.9 yr |
+| **M4 Pro** (`★`) | **16C** | **3.59–3.81 GH/s** ★ | **1.98–2.09 GH/s** ★ | **19 s** | **1.4 h** | **14.5 d** | **10.2 yr** |
+| M5 Pro *(Est.)* | 20C | ~5.18 GH/s | ~2.86 GH/s | ~13 s | ~57 min | ~10.1 d | ~7.1 yr |
+| M4 Max *(Est.)* | 40C | ~8.98 GH/s | ~4.95 GH/s | ~8 s | ~33 min | ~5.8 d | ~4.1 yr |
+
+<sub>Apple Silicon estimates anchor to our AC-powered Apple M4 Pro 16C measurement (`★ 3.59 GH/s` sustained AC / `3.81 GH/s` ABBA on `ed25519`; `★ 1.98–2.09 GH/s` on `nistp384`), scaled via median 3DMark / Geekbench 6 Compute ratios and same-generation GPU core counts (`±20%`, subject to chassis thermal headroom).</sub>
+
+#### Pattern Difficulty & ETA Rules of Thumb
+
+| Pattern | Difficulty (`E[H]`) | Notes |
+|---|---:|---|
+| `x{8}` (8 identical hex) | `28.0 bits` (`2.68×10⁸`) | Seconds on any GPU (all 22 algos matched in `17.8 s` total on M4 Pro Metal) |
+| `x{10}` (10 identical hex) | `36.0 bits` (`6.87×10¹⁰`) | Seconds to ~1 min on modern GPUs |
+| `x{12}` (12 identical hex) | `44.0 bits` (`1.76×10¹³`) | Minutes to ~2 h on desktop / Apple Silicon GPUs |
+| `x{14}\|x{14}.\|x{14}..` (14-in-last-16) | `50.4 bits` (`1.50×10¹⁵`) | `~3×` faster than anchored `x{14}` (~1–2 days on dual L4 / dual 1080 Ti) |
+| `x{14}` (14 identical hex) | `52.0 bits` (`4.50×10¹⁵`) | Days to weeks depending on GPU tier |
+| `x{16}` (16 identical hex) | `60.0 bits` (`1.15×10¹⁸`) | Months on flagship GPUs (`16×` faster than a fixed 16-hex literal) |
+| Fixed 16-hex (`deadbeefdeadbeef`) | `64.0 bits` (`1.84×10¹⁹`) | Multi-year even on flagship GPUs (`--dry-run` warns above 64 bits) |
+
+<sub>ETAs above are **expected (mean)** times (`E[H] / rate`); 50% median arrival time is `0.693 × mean`. Adding `K` disjoint OR-clauses divides expected time by `K`.</sub>
 
 ---
 
 ## Supported Algorithms
 
-| Packet / Key Format | Fingerprint | Algorithms (`-a`) | Typical Throughput (T4 / M4 Pro) |
+| Packet / Key Format | Fingerprint | Algorithms (`-a`) | Hash Blocks / Timestamp |
 |---|---|---|---|
-| **OpenPGP v4** (RFC 4880) | 40-hex SHA-1 | `ed25519`, `cv25519`, `nistp256/384/521` (`+ecdh`), `brainpool256/384/512` (`+ecdh`), `secp256k1`, `rsa2048/3072/4096` | `ed25519`: ~6.8 / ~3.8 GH/s; `nistp384`: ~3.9 / ~2.1 GH/s |
-| **LibrePGP v5** (GnuPG 2.5+) | 64-hex SHA-256 | `ed448` (primary), `cv448` / `x448` (subkey, supports `--primary-key` binding) | `ed448`: ~1.5 / ~0.8+ GH/s (M4 Pro CPU: ~191 MH/s) |
-| **OpenPGP v6** (RFC 9580) | 64-hex SHA-256 | `ed25519-v6` (primary), `x25519-v6` (subkey, supports `--primary-key` binding) | `ed25519-v6`: ~1.3+ GH/s (M4 Pro CPU: ~429 MH/s) |
-| **OpenSSH Keys & Certs** | `SHA256:<43-char Base64>` | `ssh-ed25519`, `ssh-nistp256/384/521`, `ssh-rsa` (`2048/3072/4096`), `ssh-cert`, `ssh-rsa-cert` | `ssh-rsa`: ~50–70 MH/s CPU (multi-GH/s GPU); `ssh-cert`: ~15.5 MH/s |
+| **OpenPGP v4** (RFC 4880) | 40-hex SHA-1 | `ed25519`, `cv25519`, `nistp256/384/521` (`+ecdh`), `brainpool256/384/512` (`+ecdh`), `secp256k1`, `rsa2048/3072/4096` | `1`–`3` (ECC) · `5`–`9` (RSA) |
+| **LibrePGP v5** (GnuPG 2.5+) | 64-hex SHA-256 | `ed448` (primary), `cv448` / `x448` (subkey, supports `--primary-key` binding) | `2` × SHA-256 |
+| **OpenPGP v6** (RFC 9580) | 64-hex SHA-256 | `ed25519-v6` (primary), `x25519-v6` (subkey, supports `--primary-key` binding) | `1` × SHA-256 |
+| **OpenSSH Keys & Certs** | `SHA256:<43-char Base64>` | `ssh-ed25519`, `ssh-nistp256/384/521`, `ssh-rsa` (`2048/3072/4096`), `ssh-cert`, `ssh-rsa-cert` | `1`–`9` × SHA-256 |
 
 > **Tip**: Pass `-a ed25519`, `-a cv25519`, or `-a nistp384` explicitly for OpenPGP. The legacy default `-a rsa` (`rsa2048`) is CPU-keygen-heavy and hashes 5 SHA-1 chunks per timestamp instead of 1–2.
 
