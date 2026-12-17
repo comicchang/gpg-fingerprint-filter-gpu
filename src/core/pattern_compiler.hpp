@@ -206,12 +206,16 @@ std::string generate_match_functions(GpuBackendKind backend, const CompiledPatte
 
 // Generates the complete fused kernel source specialized for `n_chunk` and `compiled` in the
 // requested dialect (CUDA, Metal, Vulkan GLSL 4.50, or Slang).
+// `prefer_2way_ilp` selects the lower-register 2-way ILP SHA-1 CUDA kernel (optimal on Maxwell /
+// Pascal sm_50..sm_62 where 4-way ILP drops SM occupancy from 6 to 5 blocks/SM).
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
                                   const CompiledPattern &compiled,
-                                  bool vulkan_subgroup = false);
+                                  bool vulkan_subgroup = false,
+                                  bool prefer_2way_ilp = false);
 
 // Backwards-compatible CUDA-only entry point.
-std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled);
+std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled,
+                                       bool prefer_2way_ilp = false);
 
 // Compiles a generated Slang compute shader via `slangc` (`$SLANGC` or `slangc` on PATH):
 //   - `compile_slang_to_spirv`: emits Vulkan 1.1 SPIR-V words (`-target spirv -entry main`).

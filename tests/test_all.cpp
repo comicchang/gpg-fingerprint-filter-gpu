@@ -683,6 +683,11 @@ void test_generated_cuda_kernel_on_cpu() {
             const std::string weak_src = generate_fused_cuda_kernel(2, weak_h4);
             check(!has_substr(weak_src, "const u32 h4A = eA, h4B = eB, h4C = eC, h4D = eD;"),
                   "weak h4 guard falls back to split 2x2 Chunk 1 instead of cold recompute");
+            const std::string pre_volta_src = generate_fused_cuda_kernel(2, pat, /*prefer_2way_ilp=*/true);
+            check(has_substr(pre_volta_src, "const u32 base_odd   = base_time | 1u;") &&
+                      has_substr(pre_volta_src, "RND0_2(wk, wk);") &&
+                      !has_substr(pre_volta_src, "base_aligned"),
+                  "pre-Volta prefer_2way_ilp=true emits 2-way ILP CUDA kernel");
         }
 
         // Alternate even and odd base_time so both align_skip=1 and align_skip=0 paths in the

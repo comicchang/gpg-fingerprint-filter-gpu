@@ -63,6 +63,7 @@ private:
     struct CompiledKernel {
         CUmodule module = nullptr;
         CUfunction func = nullptr;
+        u32 launch_grid_blocks = 1;
     };
 
     struct PipelineSlot {

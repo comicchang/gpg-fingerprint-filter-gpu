@@ -3436,7 +3436,8 @@ static std::string rewrite_metal_unroll(std::string source) {
 }
 
 std::string generate_fused_kernel(GpuBackendKind backend, uint32_t n_chunk,
-                                  const CompiledPattern &compiled, bool vulkan_subgroup) {
+                                  const CompiledPattern &compiled, bool vulkan_subgroup,
+                                  bool prefer_2way_ilp) {
     if (compiled.sha256) {
         // `n_chunk == 1`, `n_chunk == 2`, and `n_chunk > 2` emit specialized 1-block, 2-block
         // (`b1_wk`), and multi-block PQC pipelines respectively, so `n_chunk` is the cache key.
@@ -3940,7 +3941,7 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
               "    // warp/SIMD group stay converged on the final iteration (required for warp-wide\n"
               "    // __all_sync / simd_all).\n";
     }
-    if (d.kind == GpuBackendKind::Cuda) {
+    if (d.kind == GpuBackendKind::Cuda && !prefer_2way_ilp) {
         // Experimental 4-way ILP Chunk 0 (t ^ {0,1,2,3}) + split 2x2 extra/final chunks.
         // Amortizes Lane-A's GF(2) schedule over 4 hashes while keeping Chunk 1 register pressure low.
         ss << "\n    const u32 align_skip   = (3u - (base_time & 3u)) & 3u;\n"
@@ -4676,8 +4677,9 @@ void sha1_vanity_fused(const KernelJobArgs job, u32 base_time, u32 total_offsets
     return metal ? rewrite_metal_unroll(ss.str()) : ss.str();
 }
 
-std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled) {
-    return generate_fused_kernel(GpuBackendKind::Cuda, n_chunk, compiled);
+std::string generate_fused_cuda_kernel(uint32_t n_chunk, const CompiledPattern &compiled,
+                                       bool prefer_2way_ilp) {
+    return generate_fused_kernel(GpuBackendKind::Cuda, n_chunk, compiled, false, prefer_2way_ilp);
 }
 
 namespace {

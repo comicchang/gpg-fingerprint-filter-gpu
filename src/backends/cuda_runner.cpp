@@ -17,10 +17,10 @@
 static_assert(offsetof(Sha1KeyPrecomp, extra) - offsetof(Sha1KeyPrecomp, c0) == sizeof(Sha1Chunk0Precomp),
               "Sha1KeyPrecomp must pack c0 and extra contiguously with zero padding");
 
-static u32 cuda_grid_multiplier() {
+static std::optional<u32> cuda_grid_multiplier_override() {
     const char *raw = std::getenv("GPG_CUDA_GRID_MULT");
     if (raw == nullptr || *raw == '\0')
-        return 16u;
+        return std::nullopt;
     char *end = nullptr;
     const unsigned long value = std::strtoul(raw, &end, 10);
     if (end == raw || *end != '\0' || value < 1UL || value > 64UL)
@@ -110,11 +110,12 @@ CudaDeviceRunner::CudaDeviceRunner(int device_ordinal,
         CU_CALL(cuDevicePrimaryCtxRetain, &cu_context_, cu_device_);
         bind_ctx();
 
-        // Choose grid size for 2-way ILP grid-stride loop (64-bit math avoids overflow near UINT32_MAX):
-        // Saturate all SMs (e.g., 68 SMs on RTX 3080 -> 1088 blocks, 170 SMs on RTX 5090 -> 2720 blocks).
+        // Baseline fallback grid size; refined per compiled kernel to an exact occupancy wave
+        // multiple (2 * sm_count * occ_blocks) inside compile_fused_kernel().
+        const u32 init_mult = cuda_grid_multiplier_override().value_or(16u);
         uint64_t per_block = static_cast<uint64_t>(thread_per_block_) * 2ULL;
         uint64_t max_needed_blocks = (static_cast<uint64_t>(time_offset_) + per_block - 1ULL) / per_block;
-        uint64_t target_blocks = static_cast<uint64_t>(std::max(sm_count_, 1)) * cuda_grid_multiplier();
+        uint64_t target_blocks = static_cast<uint64_t>(std::max(sm_count_, 1)) * init_mult;
         grid_blocks_ = static_cast<u32>(std::max<uint64_t>(1ULL, std::min(max_needed_blocks, target_blocks)));
 
         // Allocate tiny per-slot async resources (only 260 bytes VRAM per slot — 0 bytes for h[0..4]!)
@@ -177,7 +178,11 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
     bind_ctx();
     const char *kernel_name = pattern_.sha256 ? "sha256_vanity_fused" : "sha1_vanity_fused";
     const int dev_cc = cc_major_ * 10 + cc_minor_;
-    std::string cuda_src = generate_fused_cuda_kernel(n_chunk, pattern_);
+    // Pre-Volta GPUs (Maxwell sm_5x / Pascal sm_6x) benefit from the lower-register 2-way ILP
+    // SHA-1 kernel (38 regs, occ=6 on sm_61 vs 48 regs, occ=5 for 4-way), while Volta+ (sm_70+)
+    // keeps 4-way ILP.
+    const bool prefer_2way = !pattern_.sha256 && (dev_cc < 70);
+    std::string cuda_src = generate_fused_cuda_kernel(n_chunk, pattern_, prefer_2way);
 
     // Build candidate architecture list:
     // 1) Native SASS CUBIN for exact GPU (sm_86 for RTX 3080, sm_89 for 4090, sm_120 for 5090, etc.)
@@ -275,11 +280,27 @@ CudaDeviceRunner::CompiledKernel CudaDeviceRunner::compile_fused_kernel(u32 n_ch
             cuFuncGetAttribute(&local_bytes, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, ck.func);
         const CUresult occ_res = cuOccupancyMaxActiveBlocksPerMultiprocessor(
             &occ_blocks, ck.func, thread_per_block_, 0);
+        // Align auto grid size to 2 exact full GPU waves (2 * sm_count * occ_blocks) to eliminate
+        // tail-wave quantization stalls (+5%..+15% when occ_blocks does not divide a power of 2).
+        const uint64_t ilp_ways = (!pattern_.sha256 && !prefer_2way) ? 4ULL : 2ULL;
+        const uint64_t per_block = static_cast<uint64_t>(thread_per_block_) * ilp_ways;
+        const uint64_t max_needed =
+            (static_cast<uint64_t>(time_offset_) + per_block - 1ULL) / per_block;
+        const std::optional<u32> user_mult = cuda_grid_multiplier_override();
+        uint64_t target_blocks = grid_blocks_;
+        if (user_mult.has_value()) {
+            target_blocks = static_cast<uint64_t>(std::max(sm_count_, 1)) * (*user_mult);
+        } else if (occ_res == CUDA_SUCCESS && occ_blocks > 0) {
+            target_blocks = static_cast<uint64_t>(std::max(sm_count_, 1)) *
+                            static_cast<uint64_t>(occ_blocks) * 2ULL;
+        }
+        ck.launch_grid_blocks =
+            static_cast<u32>(std::max<uint64_t>(1ULL, std::min(max_needed, target_blocks)));
         if (reg_res == CUDA_SUCCESS && lmem_res == CUDA_SUCCESS && occ_res == CUDA_SUCCESS)
             std::fprintf(stderr,
-                         "cuda: regs=%d lmem=%d occ_blocks=%d block=%u grid=%llu\n",
+                         "cuda: regs=%d lmem=%d occ_blocks=%d block=%u grid=%u\n",
                          regs, local_bytes, occ_blocks, thread_per_block_,
-                         static_cast<unsigned long long>(grid_blocks_));
+                         ck.launch_grid_blocks);
         else
             std::fprintf(stderr, "cuda: occupancy query failed\n");
         const std::string arch = cand.flag.substr(6); // strip "-arch="
@@ -310,7 +331,7 @@ void CudaDeviceRunner::submit_async(int slot, GPGKey &&key, u32 base_time) {
     const u32 chunks = job.n_chunk;
 
     ensure_kernel_compiled(chunks);
-    const CUfunction func = kernel_cache_.at(chunks).func;
+    const CompiledKernel &ck = kernel_cache_.at(chunks);
     s.key.emplace(std::move(key));
     s.base_time = base_time;
     s.total_offsets = job.total_offsets;
@@ -322,7 +343,7 @@ void CudaDeviceRunner::submit_async(int slot, GPGKey &&key, u32 base_time) {
     const void *payload = job.payload();
     u32 total_offsets = job.total_offsets; // cuLaunchKernel takes non-const argument pointers
     void *args[] = {const_cast<void *>(payload), &base_time, &total_offsets, &s.d_matches};
-    CU_CALL(cuLaunchKernel, func, grid_blocks_, 1, 1, thread_per_block_, 1, 1,
+    CU_CALL(cuLaunchKernel, ck.func, ck.launch_grid_blocks, 1, 1, thread_per_block_, 1, 1,
             0, s.stream, args, nullptr);
 
     // 3. Async D2H copy of match buffer into pinned host memory
@@ -360,7 +381,7 @@ void CudaDeviceRunner::submit_async_job(int slot, const PreparedSearchJob &job) 
     PipelineSlot &s = slots_[slot];
     const u32 chunks = job.n_chunk;
     ensure_kernel_compiled(chunks);
-    const CUfunction func = kernel_cache_.at(chunks).func;
+    const CompiledKernel &ck = kernel_cache_.at(chunks);
 
     s.key.reset();
     s.base_time = job.base_time;
@@ -373,7 +394,7 @@ void CudaDeviceRunner::submit_async_job(int slot, const PreparedSearchJob &job) 
     u32 base_time = job.base_time;
     u32 total_offsets = job.total_offsets;
     void *args[] = {const_cast<void *>(payload), &base_time, &total_offsets, &s.d_matches};
-    CU_CALL(cuLaunchKernel, func, grid_blocks_, 1, 1, thread_per_block_, 1, 1,
+    CU_CALL(cuLaunchKernel, ck.func, ck.launch_grid_blocks, 1, 1, thread_per_block_, 1, 1,
             0, s.stream, args, nullptr);
     CU_CALL(cuMemcpyDtoHAsync, s.h_matches, s.d_matches, sizeof(GpuMatchBuffer), s.stream);
 }

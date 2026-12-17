@@ -29,5 +29,9 @@
   register retention and cold single-lane recompute for selective 2-chunk patterns (`regs=40`,
   `lmem=0`, 100% Ada SM occupancy; >+10% cumulative throughput on NVIDIA L4).
 - Preserved first-candidate NVRTC compilation diagnostics on arch fallback in `cuda_runner.cpp`.
+- Added automatic occupancy wave-aligned CUDA launch grids (`2 * sm_count * occ_blocks` when
+  `GPG_CUDA_GRID_MULT` is unset) to eliminate tail-wave GPU stalls, and automatic 2-way ILP
+  selection on pre-Volta GPUs (`sm_50..sm_62`, e.g. GTX 1080 Ti: `regs=38, lmem=0, occ=6`,
+  `+8.6%` steady-state throughput).
 - Hardened Fast CI on `ubuntu-24.04` with mandatory Vulkan SPIR-V validation and static-backends gate,
   and added `scripts/import_nistp384_key.sh` for NIST P-384 key verification and Ed25519 retirement.
