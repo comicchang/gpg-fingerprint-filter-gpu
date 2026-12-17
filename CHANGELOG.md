@@ -35,3 +35,7 @@
   `+8.6%` steady-state throughput).
 - Hardened Fast CI on `ubuntu-24.04` with mandatory Vulkan SPIR-V validation and static-backends gate,
   and added `scripts/import_nistp384_key.sh` for NIST P-384 key verification and Ed25519 retirement.
+- Added open-source release polish: flagship bilingual `README.md` / `README.zh-CN.md`, custom hero banner,
+  GitHub social preview, architecture & measured CUDA profile SVGs (`docs/assets/`), GitHub Pro community
+  files (`CODE_OF_CONDUCT.md`, `ROADMAP.md`, `.github/CODEOWNERS`), and automated offline repository hygiene
+  gate (`tests/repo_hygiene_check.py` + `.github/workflows/repo-hygiene.yml`).

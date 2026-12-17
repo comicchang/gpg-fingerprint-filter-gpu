@@ -51,6 +51,9 @@ jobs:
           GPG_REQUIRE_SHADER_TOOLS: "1"
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Run offline repository hygiene gate
+        run: python3 tests/repo_hygiene_check.py
+
       - name: Configure & Build (Static Backends Gate)
         run: |
           cmake -S . -B build-static -DCMAKE_BUILD_TYPE=Release \

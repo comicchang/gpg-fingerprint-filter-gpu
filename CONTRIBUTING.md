@@ -11,7 +11,7 @@ Thank you for contributing to `gpg-fingerprint-filter-gpu`!
 
 ## Verification Before Opening a PR
 
-Run the offline verification suite (requires zero GPU hardware):
+Run the offline verification suite and repository hygiene gate (requires zero GPU hardware):
 
 ```bash
 cmake -S . -B build-cpu \
@@ -19,6 +19,7 @@ cmake -S . -B build-cpu \
   -DENABLE_CUDA=OFF -DENABLE_METAL=OFF -DENABLE_VULKAN=OFF
 cmake --build build-cpu --parallel
 ctest --test-dir build-cpu --output-on-failure
+python3 tests/repo_hygiene_check.py
 git diff --check
 ```
 

@@ -1,0 +1,28 @@
+name: Repo Hygiene
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: repo-hygiene-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene-gate:
+    name: Sanitization, Binary Allowlist, Links & SVGs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run offline repository hygiene gate
+        run: python3 tests/repo_hygiene_check.py
+
+      - name: Check whitespace and conflict markers
+        run: git diff --check

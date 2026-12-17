@@ -627,8 +627,12 @@ static int run_search(const Config &conf) {
            conf.distinct_vars ? "ON" : "OFF");
     if (compiled.estimated_hit_probability > 0.0) {
         double expected_hashes = 1.0 / compiled.estimated_hit_probability;
-        printf("Difficulty: %.2f bits (~%.3g hashes per match)\n",
-               std::max(0.0, compiled.estimated_difficulty_bits), expected_hashes);
+        double diff_bits = std::max(0.0, compiled.estimated_difficulty_bits);
+        printf("Difficulty: %.2f bits (~%.3g hashes per match)\n", diff_bits, expected_hashes);
+        if (conf.dry_run && diff_bits > 64.0) {
+            printf("Note      : at 10 GH/s this expects >50 years — consider a shorter pattern "
+                   "or passing the GPU to your grandchildren.\n");
+        }
     }
 
     const uint32_t base_time = conf.base_time ? conf.base_time : static_cast<uint32_t>(std::time(nullptr));
